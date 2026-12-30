@@ -17,7 +17,7 @@ uses
   Menus, ImgList, StdCtrls, ExtCtrls, ComCtrls, ToolWin, Buttons, Grids, CheckLst, ShellAPI, ThemeUi;
 
 type
-  // One that takes the colours of a dark theme itself, although its class is excluded: with a Tag of 1
+  // One that takes the colours of the theme itself, although its class is excluded: with a Tag of 1
   TRichEdit = class(ComCtrls.TRichEdit)
   private
     procedure WMSysColorChange(var Message: TMessage); message WM_SYSCOLORCHANGE;

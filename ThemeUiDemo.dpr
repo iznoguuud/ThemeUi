@@ -38,7 +38,7 @@ begin
   ThemeUi_SetBorder(IsOn(BorderParam));
   if not ThemeUi_UseTheme(ParamOf(ThemeParam)) then ThemeUi_UseTheme('Dark');
   // a rich edit has colours of its own in its text
-  ThemeUi_ExcludeDark([ComCtrls.TRichEdit]);
+  ThemeUi_Exclude([ComCtrls.TRichEdit]);
   Application.CreateForm(TfrmMain, frmMain);
   Application.CreateForm(TfrmDialog, frmDialog);
   if Problems <> '' then ShowMessage('Themes left out:' + sLineBreak + Problems);

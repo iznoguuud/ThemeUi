@@ -75,6 +75,8 @@ unit ThemeUi;
 // - What is selected has a tint of the accent colour: the program's imports of GetSysColor and GetSysColorBrush lead
 //   here. Panes and menus have a tint of the window's colour, and all of Windows' system colours are the theme's,
 //   but in Light, whose window is grey, and after ThemeUi_SetTint(False).
+// - ThemeUi_Exclude names the classes left out of that. Each control of them gets WM_SYSCOLORCHANGE before it is shown:
+//   with the result 1 it says that it has taken the theme's colours, else it keeps Windows' own.
 //
 // The dark ones of them (Painter.Dark):
 // - Windows' system colours are dark ones for all code of the program: its imports of GetSysColor and GetSysColorBrush
@@ -85,8 +87,6 @@ unit ThemeUi;
 //   TextOn, GrayOn, AccentOn), a tool bar there turned images of its own (TDarkImages).
 // - The images of the forms' image lists have their lightness turned round, but for one with a light outline, which
 //   is for a dark ground already.
-// - ThemeUi_ExcludeDark names the classes left out of all this. Each control of them gets WM_SYSCOLORCHANGE before it
-//   is shown: with the result 1 it says that it has taken the dark colours, else it keeps Windows' light ones.
 
 interface
 
@@ -237,9 +237,9 @@ function ThemeUi_IsDark(const Name: string): Boolean;
 // or Application.MessageBox; for those opened from then on
 procedure ThemeUi_SetMessageDialogs(Value: Boolean);
 
-// The controls of these classes, with those in them, are left out of a dark theme, but for one that answers
-// WM_SYSCOLORCHANGE with 1; for the forms shown first from then on
-procedure ThemeUi_ExcludeDark(const Classes: array of TControlClass);
+// The controls of these classes, with those in them, keep Windows' own colours in a theme that replaces them, a dark or
+// a tinted one, but for one that answers WM_SYSCOLORCHANGE with 1; for the forms shown first from then on
+procedure ThemeUi_Exclude(const Classes: array of TControlClass);
 
 implementation
 
@@ -659,7 +659,7 @@ type
 
 var
   SysColors: array[0..LastSysColor] of TColor;   // in the place of Windows', which clNone leaves
-  LightNow: Boolean;           // a control left out of a dark theme handles a message: Windows' colours
+  LightNow: Boolean;           // a control left out of the theme handles a message: Windows' colours
   WindowsSysColor: function(Index: Integer): DWORD; stdcall;          // GetSysColor and GetSysColorBrush, as they
   WindowsSysBrush: function(Index: Integer): HBRUSH; stdcall;         // are; nil: the program calls them itself
   PartData: array of record    // IsData's
@@ -683,7 +683,7 @@ var
   WindowsThemeColor: function(Data: HTHEME; Part, State, Prop: Integer; out Color: COLORREF): HRESULT; stdcall;
   WindowsMessageBoxA: function(Wnd: HWND; Text, Caption: PAnsiChar; Flags: UINT): Integer; stdcall;
   WindowsMessageBoxW: function(Wnd: HWND; Text, Caption: PWideChar; Flags: UINT): Integer; stdcall;
-  Excluded: array of TControlClass;              // ThemeUi_ExcludeDark's
+  Excluded: array of TControlClass;              // ThemeUi_Exclude's
   Tints: array[0..2, Byte] of Byte;              // red, green and blue of the theme for each grey of Windows'
   KnownImages: TKnownImages;
 
@@ -1905,7 +1905,7 @@ procedure TFrameHook.DrawFrame(DC: HDC; const R: TRect);
 var
   Before: Boolean;
 begin
-  // the line and what is round it are the theme's, also of a control left out of a dark one
+  // the line and what is round it are the theme's, also of a control left out of it
   Before := LightNow;
   LightNow := False;
   Painter.Frame(DC, TWinControl(FControl), R, FActive);
@@ -3798,7 +3798,7 @@ begin
   Before := TaskWnd;
   Light := LightNow;
   TaskWnd := Wnd;
-  LightNow := False;           // a control left out of a dark theme can have opened the dialog
+  LightNow := False;           // a control left out of the theme can have opened the dialog
   try
     Result := CallWindowProcW(Old, Wnd, Msg, WParam, LParam);
     if not TasksThemed then Exit;
@@ -3905,7 +3905,7 @@ end;
 
 // The theme's frame round Control, when it is a combo box, a date field or has Windows' sunken edge, and the hooks of
 // what Windows paints. A control on a page that was not shown yet has no window: whether it has an edge is told once it
-// has one. Light: it is left out of a dark theme, but for a frame
+// has one. Light: it is left out of the theme, but for a frame
 procedure DressField(Control: TWinControl; Light: Boolean);
 const
   TurnHooks: array[Boolean] of TThemeHookClass = (TTintedHook, TTurnedHook);   // by Painter.Dark
@@ -3942,7 +3942,7 @@ begin
   else TControlAccess(Control).Font.Color := clWindowText;
 end;
 
-// Control, with those in it, in a theme with colours, or left out of a dark one (Light). A control left out has its
+// Control, with those in it, in a theme with colours, or left out of it (Light). A control left out has its
 // colours fixed as Windows has them now: the VCL shares one brush between all that name the same system colour
 procedure Dress(Control: TControl; Light: Boolean);
 var
@@ -3950,7 +3950,7 @@ var
 begin
   if HasHook(Control, TDressHook) then Exit;
   if not Light and IsExcluded(Control) then
-    Light := (Control.Perform(WM_SYSCOLORCHANGE, 0, 0) = 0) and Painter.Dark;
+    Light := (Control.Perform(WM_SYSCOLORCHANGE, 0, 0) = 0) and Painter.Tinted;
   if Light then
     with TControlAccess(Control) do
     begin
@@ -6902,7 +6902,7 @@ begin
   if Assigned(SetMode) then SetMode(Modes[Dark]);
 end;
 
-procedure ThemeUi_ExcludeDark(const Classes: array of TControlClass);
+procedure ThemeUi_Exclude(const Classes: array of TControlClass);
 var
   I: Integer;
 begin

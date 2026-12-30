@@ -139,19 +139,19 @@ In the dark themes also:
 | `ThemeUi_SetMessageDialogs(Value)` | `False`: the message boxes opened from then on are Windows' own, without the theme, as they always are in *System* |
 | `ThemeUi_SetCaptions(Value)` | `False`: dialogs keep Windows' title bar instead of the large caption |
 | `ThemeUi_SetBorder(Value)` | `False`: in the themes with colours windows, dialogs and message boxes have no line round them. Without this call they have the one Windows 11 draws, in Windows' colours for an active window and one that is not. For the windows there already too |
-| `ThemeUi_ExcludeDark([Classes])` | Controls of these classes, and those in them, are left out of a dark theme |
+| `ThemeUi_Exclude([Classes])` | Controls of these classes, and those in them, keep Windows' own colours in a dark or a tinted theme |
 
 ### A control that is left out, or adapts itself
 
 A rich edit, a code editor or a chart can have colours of its own that do not fit. Name its class in the `.dpr`:
 
 ```pascal
-ThemeUi_ExcludeDark([TRichEdit, TMyEditor]);
+ThemeUi_Exclude([TRichEdit, TMyEditor]);
 ```
 
-Before such a control is shown first it gets the message `WM_SYSCOLORCHANGE`, with the dark system colours already in force:
+Before such a control is shown first it gets the message `WM_SYSCOLORCHANGE`, with the theme's system colours already in force:
 
-- It does nothing: it keeps Windows' light colours.
+- It does nothing: it keeps Windows' own colours, black on white.
 - It takes the new colours and answers with `1`: it is treated as any other control from then on.
 
 ```pascal

@@ -818,7 +818,7 @@ object frmMain: TfrmMain
           Top = 188
           Width = 259
           Height = 13
-          Caption = 'Excluded, does not answer the message: it stays light'
+          Caption = 'Excluded, does not answer the message: it stays white'
         end
         object lblAdapts: TLabel
           Left = 12
@@ -874,11 +874,9 @@ object frmMain: TfrmMain
           Width = 702
           Height = 140
           Lines.Strings = (
-            'ThemeUi_ExcludeDark([TRichEdit])'
+            'ThemeUi_Exclude([TRichEdit])'
             ''
-            
-              'This one leaves WM_SYSCOLORCHANGE alone, so it keeps the light c' +
-              'olours of Windows.'
+            'This one leaves WM_SYSCOLORCHANGE alone: it keeps Windows'' colours.'
             'Line 4'
             'Line 5'
             'Line 6'
@@ -906,7 +904,7 @@ object frmMain: TfrmMain
           Width = 702
           Height = 140
           Lines.Strings = (
-            'ThemeUi_ExcludeDark([TRichEdit])'
+            'ThemeUi_Exclude([TRichEdit])'
             ''
             
               'This one handles WM_SYSCOLORCHANGE: it takes the new colours and' +
