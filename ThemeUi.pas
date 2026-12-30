@@ -255,6 +255,7 @@ const
   GridHeader = 20;            // the height of a grid's first row
   MarkLeft = 4;               // before a check list's check boxes: clear of the bar of the selected row
   CheckGap = 2;               // between two of them
+  WM_DPICHANGED = $02E0;
   CaptionPadX = 6;            // beside the widest text under a tool bar's images, in its button's box
   CaptionPadY = 10;           // over and under image and text together (Windows' own: 6)
   TBCDRF_NOBACKGROUND = $00400000;
@@ -477,6 +478,7 @@ type
     FAround: Integer;            // the box's height without its field's, 0 before it has a window
     FDepth: Integer;             // messages at work, one inside another
     FSized: Boolean;             // one of them can have changed the box's height
+    FKeeping: Boolean;           // KeepHeight is at work
     procedure TakeList;
     procedure KeepHeight;
   protected
@@ -681,6 +683,10 @@ var
   WindowsDrawTextEx: function(Data: HTHEME; DC: HDC; Part, State: Integer; Text: LPCWSTR; Count: Integer;
     Flags: DWORD; const R: TRect; Options: Pointer): HRESULT; stdcall;
   WindowsThemeColor: function(Data: HTHEME; Part, State, Prop: Integer; out Color: COLORREF): HRESULT; stdcall;
+  TasksBegun: Boolean;         // BeginTasks has run
+  {$IFNDEF UNICODE}
+  WindowsProcAddress: function(Module: HMODULE; Name: PAnsiChar): Pointer; stdcall;    // GetProcAddress
+  {$ENDIF}
   WindowsMessageBoxA: function(Wnd: HWND; Text, Caption: PAnsiChar; Flags: UINT): Integer; stdcall;
   WindowsMessageBoxW: function(Wnd: HWND; Text, Caption: PWideChar; Flags: UINT): Integer; stdcall;
   Excluded: array of TControlClass;              // ThemeUi_Exclude's
@@ -2926,17 +2932,29 @@ begin
   if FocusShown(Combo) then FocusLine(B.DC, Info.Item);
 end;
 
+// Size, in px at 96 dpi, at the DPI the form of Control is laid out for
+function ScaledFor(Control: TControl; Size: Integer): Integer;
+var
+  Form: TCustomForm;
+begin
+  Form := GetParentForm(Control);
+  Result := Size;
+  if (Form <> nil) and (TForm(Form).PixelsPerInch > 0) then Result := MulDiv(Size, TForm(Form).PixelsPerInch, 96);
+end;
+
 // On a tool bar the box is as high as the buttons: with each size, as when its list opens, Windows makes it as high as
-// its font needs
+// its font needs. The bar can answer the new height with another size, which must not lead here again without an end
 procedure TComboHook.KeepHeight;
 var
   Field: Integer;
 begin
-  if not (FControl.Parent is TToolBar) or (Painter.ComboHeight = 0) or (FAround <= 0) or
+  if FKeeping or not (FControl.Parent is TToolBar) or (Painter.ComboHeight = 0) or (FAround <= 0) or
     not TWinControl(FControl).HandleAllocated then Exit;
-  Field := Painter.ComboHeight - FAround;
-  if FControl.Perform(CB_GETITEMHEIGHT, WPARAM(-1), 0) <> Field then
-    FControl.Perform(CB_SETITEMHEIGHT, WPARAM(-1), Field);
+  Field := ScaledFor(FControl, Painter.ComboHeight) - FAround;
+  if FControl.Perform(CB_GETITEMHEIGHT, WPARAM(-1), 0) = Field then Exit;
+  FKeeping := True;
+  FControl.Perform(CB_SETITEMHEIGHT, WPARAM(-1), Field);
+  FKeeping := False;
 end;
 
 procedure TComboHook.WndProc(var Message: TMessage);
@@ -4000,7 +4018,10 @@ type
   TDarkImages = class(TImageList)
   private
     FLink: TChangeLink;
+    FTaking: Boolean;          // Take is not done yet
     procedure Take(Sender: TObject);
+  protected
+    procedure Change; override;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -4026,11 +4047,19 @@ var
   List: TCustomImageList;
 begin
   List := TCustomImageList(Owner);
+  FTaking := True;
   Width := List.Width;
   Height := List.Height;
   Handle := ImageList_Duplicate(List.Handle);
   TurnImages(Self);
+  FTaking := False;
   Change;
+end;
+
+// told once: a bar that is made anew with a part of the new size keeps buttons for the old one
+procedure TDarkImages.Change;
+begin
+  if not FTaking then inherited Change;
 end;
 
 // those of List, made once
@@ -4124,6 +4153,21 @@ begin
   SetDwmValue(Wnd, DWMWA_CLOAK, 0);
 end;
 
+// Wnd, a combo box on a tool bar, as high as the bar's buttons at the DPI its form has now, and centred by that
+function FitCombo(Wnd: HWND; Param: LPARAM): BOOL; stdcall;
+var
+  Control: TWinControl;
+  Hook: TComponent;
+begin
+  Result := True;
+  Control := FindControl(Wnd);
+  if (Control = nil) or not (Control.Parent is TToolBar) then Exit;
+  Hook := PartOf(Control, TComboHook);
+  if Hook = nil then Exit;
+  TComboHook(Hook).KeepHeight;
+  PlaceControls(TToolBar(Control.Parent));
+end;
+
 procedure TFormHook.WndProc(var Message: TMessage);
 var
   Form: TCustomForm;
@@ -4156,6 +4200,8 @@ begin
   else if not HandleMenuMessage(Message, Form.Menu) then inherited WndProc(Message);
   // the VCL makes the bar's menu again when its items change
   if Message.Msg = CM_MENUCHANGED then ShowBar(Form);
+  // RAD Studio's form tells its new DPI only once all on it is scaled
+  if Message.Msg = WM_DPICHANGED then EnumChildWindows(Form.Handle, @FitCombo, 0);
   Painter.FormMessage(Form, Message);
 end;
 
@@ -6472,8 +6518,8 @@ begin
   VirtualProtect(Place, SizeOf(Pointer), Old, @Old);
 end;
 
-// the calls Module makes of a function of user32.dll lead to Proc from now on; the function itself, nil for none
-function Redirect(Module: HMODULE; const Name: string; Proc: Pointer): Pointer;
+// the calls Module makes of a function of Lib lead to Proc from now on; the function itself, nil for none
+function Redirect(Module: HMODULE; const Name: string; Proc: Pointer; const Lib: string = user32): Pointer;
 type
   TImport = packed record      // IMAGE_IMPORT_DESCRIPTOR
     Names, Stamp, Chain, Module, Places: DWORD;
@@ -6484,7 +6530,7 @@ var
   Import: PImport;
   Place: PPlace;
 begin
-  Result := GetProcAddress(GetModuleHandle(user32), PAnsiChar(AnsiString(Name)));
+  Result := GetProcAddress(GetModuleHandle(PChar(Lib)), PAnsiChar(AnsiString(Name)));
   Base := PAnsiChar(Module);
   Import := PImport(Base + TableOf(Base, 1 {IMPORT}));
   while Import^.Module <> 0 do
@@ -6589,6 +6635,23 @@ function ThemeData(Wnd: HWND; Classes: LPCWSTR): HTHEME; stdcall;
 begin
   Result := OpenData(Wnd, Classes, 0, Wnd = 0);
 end;
+
+{$IFNDEF UNICODE}
+// The same at the DPI of a window. A VCL for Delphi 7 that knows of it looks for the function by its name
+function ThemeDataForDpi(Wnd: HWND; Classes: LPCWSTR; Dpi: UINT): HTHEME; stdcall;
+begin
+  Result := OpenData(Wnd, Classes, Dpi, Wnd = 0);
+end;
+
+function ThemeProcAddress(Module: HMODULE; Name: PAnsiChar): Pointer; stdcall;
+begin
+  Result := WindowsProcAddress(Module, Name);
+  // a function can be asked for by its number too
+  if (Result = nil) or (DWORD(Name) <= $FFFF) or (StrComp(Name, 'OpenThemeDataForDpi') <> 0) then Exit;
+  @WindowsThemeDataForDpi := Result;
+  Result := @ThemeDataForDpi;
+end;
+{$ENDIF}
 
 { The task dialogs: what Windows draws in them, by its calls of uxtheme.dll. All its other controls make these too }
 
@@ -6874,7 +6937,8 @@ end;
 // not be read
 procedure BeginTasks;
 begin
-  if Assigned(WindowsThemeColor) or not Assigned(WindowsThemeData) or not Assigned(WindowsDrawPart) then Exit;
+  if TasksBegun or not Assigned(WindowsThemeData) or not Assigned(WindowsDrawPart) then Exit;
+  TasksBegun := True;
   @WindowsDrawTextEx := RedirectControls('DrawThemeTextEx', @TaskDrawTextEx);
   @WindowsThemeDataForDpi := RedirectControls('OpenThemeDataForDpi', @TaskThemeDataForDpi);
   @WindowsDrawPartEx := RedirectControls('DrawThemeBackgroundEx', @TaskDrawPartEx);
@@ -6939,6 +7003,11 @@ begin
     BeginColors;
     BeginParts;
     BeginTasks;
+    {$IFNDEF UNICODE}
+    // after the others, which look for functions too
+    if not Assigned(WindowsProcAddress) then
+      @WindowsProcAddress := Redirect(HInstance, 'GetProcAddress', @ThemeProcAddress, kernel32);
+    {$ENDIF}
     Painter := TColorPainter.Create(Palettes[I]);
   end;
   if Assigned(WindowsSysColor) then SetAppMode(Painter.Dark);

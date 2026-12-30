@@ -186,6 +186,7 @@ object frmMain: TfrmMain
       Top = 5
       Width = 5
       Height = 575
+      ResizeStyle = rsUpdate
     end
     object pnlTree: TPanel
       Left = 5
@@ -816,7 +817,7 @@ object frmMain: TfrmMain
         object lblLight: TLabel
           Left = 12
           Top = 188
-          Width = 259
+          Width = 265
           Height = 13
           Caption = 'Excluded, does not answer the message: it stays white'
         end
@@ -876,7 +877,9 @@ object frmMain: TfrmMain
           Lines.Strings = (
             'ThemeUi_Exclude([TRichEdit])'
             ''
-            'This one leaves WM_SYSCOLORCHANGE alone: it keeps Windows'' colours.'
+            
+              'This one leaves WM_SYSCOLORCHANGE alone: it keeps Windows'#39' colou' +
+              'rs.'
             'Line 4'
             'Line 5'
             'Line 6'
@@ -1069,7 +1072,7 @@ object frmMain: TfrmMain
     Left = 80
     Top = 40
     Bitmap = {
-      494C01010C000D00780010001000FFFFFFFF2110FFFFFFFFFFFFFFFF424D3600
+      494C01010C000D007C0010001000FFFFFFFF2110FFFFFFFFFFFFFFFF424D3600
       0000000000003600000028000000400000004000000001002000000000000040
       0000000000000000000000000000000000000000000000000000000000000000
       0000000000000000000000000000000000000000000000000000000000000000
@@ -1608,7 +1611,7 @@ object frmMain: TfrmMain
     Left = 112
     Top = 40
     Bitmap = {
-      494C01010C000D00780010001000FFFFFFFF2110FFFFFFFFFFFFFFFF424D3600
+      494C01010C000D007C0010001000FFFFFFFF2110FFFFFFFFFFFFFFFF424D3600
       0000000000003600000028000000400000004000000001002000000000000040
       0000000000000000000000000000000000000000000000000000000000000000
       0000000000000000000000000000000000000000000000000000000000000000
