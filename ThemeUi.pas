@@ -166,8 +166,8 @@ type
     procedure MenuFrame(DC: HDC; Wnd: HWND); virtual;
     // after the window of a task dialog, Wnd, has handled a message
     procedure TaskMessage(Wnd: HWND; Msg: UINT; WParam: WPARAM); virtual;
-    // a small arrow round X, Y, pointing down or right
-    procedure Arrow(DC: HDC; X, Y: Integer; Down: Boolean; Color: TColor); virtual;
+    // a small arrow round X, Y, pointing down or right, as large as Dpi has it
+    procedure Arrow(DC: HDC; X, Y: Integer; Down: Boolean; Color: TColor; Dpi: Integer = 96); virtual;
     // the separators on Ground
     function LineColor(Ground: TColor): TColor; virtual;
     // the ground and the edges of Bar, whose window is R
@@ -256,6 +256,7 @@ const
   MarkLeft = 4;               // before a check list's check boxes: clear of the bar of the selected row
   CheckGap = 2;               // between two of them
   WM_DPICHANGED = $02E0;
+  WM_DPICHANGED_BEFOREPARENT = $02E2;
   CaptionPadX = 6;            // beside the widest text under a tool bar's images, in its button's box
   CaptionPadY = 10;           // over and under image and text together (Windows' own: 6)
   TBCDRF_NOBACKGROUND = $00400000;
@@ -709,7 +710,11 @@ var
     ClearType: Boolean;
     Handle: HFONT;
   end;
-  BoldFont: TFont;             // ItemFont's, of a default item
+  MenuFonts: array[Boolean] of TFont;   // MenuFont's; True: the bold one
+  // Of Windows 10 and 8.1, nil in an older one: GetDpiForWindow, GetSystemMetricsForDpi, GetDpiForMonitor
+  WindowDpi: function(Wnd: HWND): UINT; stdcall;
+  MetricsForDpi: function(Index: Integer; Dpi: UINT): Integer; stdcall;
+  MonitorDpi: function(Monitor: THandle; Kind: Integer; out X, Y: UINT): HRESULT; stdcall;
   LargeCaptions: Boolean = True;   // ThemeUi_SetCaptions'
   PanesTinted: Boolean = True;     // ThemeUi_SetTint's
   WindowBorder: Boolean = True;    // ThemeUi_SetBorder's
@@ -718,7 +723,7 @@ var
   MenuOldProc: Pointer;        // the menus' window class's procedure
   BarOpen: Boolean;            // a menu of a menu bar is open ...
   BarItem: TRect;              // ... under this item (screen)
-  BarShift: Integer;           // ... whose text begins so far right of it, but for BarPadX
+  BarShift: TPoint;            // ... whose text begins so far right of it, but for BarPadX; BarDrop at the form's DPI
 
 // A moved towards B by T, 0 to 1
 function Blend(A, B: TColor; T: Single): TColor;
@@ -947,6 +952,29 @@ begin
   OffsetRect(Window, -Window.Left, -Window.Top);
 end;
 
+// Size, in px at 96 dpi, at Dpi
+function AtDpi(Size, Dpi: Integer): Integer;
+begin
+  Result := MulDiv(Size, Dpi, 96);
+end;
+
+// the DPI Windows lays out the window Wnd for: the system's in a program that does not follow each monitor's
+function DpiOf(Wnd: HWND): Integer;
+begin
+  Result := 0;
+  if Assigned(WindowDpi) then Result := WindowDpi(Wnd);
+  if Result = 0 then Result := Screen.PixelsPerInch;
+end;
+
+// ... and a popup menu opened at P
+function DpiAt(const P: TPoint): Integer;
+var
+  X, Y: UINT;
+begin
+  if Assigned(MonitorDpi) and (MonitorDpi(Screen.MonitorFromPoint(P).Handle, 0, X, Y) = S_OK) then Result := Y
+  else Result := Screen.PixelsPerInch;
+end;
+
 // the border of the window Wnd drawn by Draw: Width px all round, or with 0 all but its client area
 procedure PaintBorder(Wnd: HWND; Width: Integer; Draw: TDrawBorder);
 var
@@ -1101,14 +1129,16 @@ begin
   if R > L then Fill(DC, Rect(L - W.Left, 0, R - W.Left, 1), MenuColor);
 end;
 
-// a solid triangle, 7 px wide and 4 deep
-procedure TThemePainter.Arrow(DC: HDC; X, Y: Integer; Down: Boolean; Color: TColor);
+// a solid triangle, 7 px wide and 4 deep at 96 dpi
+procedure TThemePainter.Arrow(DC: HDC; X, Y: Integer; Down: Boolean; Color: TColor; Dpi: Integer);
 var
-  I: Integer;
+  I, Deep, Start: Integer;
 begin
-  for I := 0 to 3 do
-    if Down then Fill(DC, Rect(X - 3 + I, Y - 2 + I, X + 4 - I, Y - 1 + I), Color)
-    else Fill(DC, Rect(X - 2 + I, Y - 3 + I, X - 1 + I, Y + 4 - I), Color);
+  Deep := AtDpi(4, Dpi);
+  Start := -(Deep div 2);
+  for I := 0 to Deep - 1 do
+    if Down then Fill(DC, Rect(X - Deep + 1 + I, Y + Start + I, X + Deep - I, Y + Start + 1 + I), Color)
+    else Fill(DC, Rect(X + Start + I, Y - Deep + 1 + I, X + Start + 1 + I, Y + Deep - I), Color);
 end;
 
 function TThemePainter.LineColor(Ground: TColor): TColor;
@@ -1212,8 +1242,8 @@ begin
   Result := (Item.Parent <> nil) and (Item.Parent.Parent = nil) and (Item.GetParentMenu is TMainMenu);
 end;
 
-// what a menu bar's first item has before it
-function LeadOf(Item: TMenuItem): Integer;
+// what a menu bar's first item has before it, at Dpi
+function LeadOf(Item: TMenuItem; Dpi: Integer): Integer;
 var
   I: Integer;
 begin
@@ -1221,7 +1251,7 @@ begin
   if not IsBarItem(Item) then Exit;
   for I := 0 to Item.MenuIndex - 1 do
     if Item.Parent[I].Visible then Exit;
-  Result := Painter.BarLead;
+  Result := AtDpi(Painter.BarLead, Dpi);
 end;
 
 // an item's text and shortcut: a caption's text after a tab is a key the control handles itself
@@ -1241,24 +1271,35 @@ begin
   else if Item.ShortCut <> 0 then Key := ShortCutToText(Item.ShortCut);
 end;
 
-// the menus' font, bold for a default item
-function ItemFont(Item: TMenuItem): HFONT;
+// the menus' font at Dpi, Bold for a default item: that of Screen is for the system's DPI
+function MenuFont(Dpi: Integer; Bold: Boolean = False): HFONT;
+var
+  Font: TFont;
+  Height: Integer;
 begin
-  Result := Screen.MenuFont.Handle;
-  if not Item.Default then Exit;
-  if BoldFont = nil then BoldFont := TFont.Create;
-  BoldFont.Assign(Screen.MenuFont);
-  BoldFont.Style := [fsBold];
-  Result := BoldFont.Handle;
+  Font := Screen.MenuFont;
+  Height := MulDiv(Font.Height, Dpi, Screen.PixelsPerInch);
+  if Bold or (Height <> Font.Height) then
+  begin
+    if MenuFonts[Bold] = nil then MenuFonts[Bold] := TFont.Create;
+    Font := MenuFonts[Bold];
+    if (Font.Height <> Height) or (Font.Name <> Screen.MenuFont.Name) then
+    begin
+      Font.Assign(Screen.MenuFont);
+      if Bold then Font.Style := [fsBold];
+      Font.Height := Height;
+    end;
+  end;
+  Result := Font.Handle;
 end;
 
-// what the first and the last item shown in a menu have over and under them
-procedure ItemPads(Item: TMenuItem; out Over, Under: Integer);
+// what the first and the last item shown in a menu have over and under them, at Dpi
+procedure ItemPads(Item: TMenuItem; Dpi: Integer; out Over, Under: Integer);
 var
   I: Integer;
 begin
-  Over := Painter.MenuPad;
-  Under := Painter.MenuPad;
+  Over := AtDpi(Painter.MenuPad, Dpi);
+  Under := Over;
   if (Item.Parent = nil) or (Painter.MenuPad = 0) then Exit;
   for I := 0 to Item.Parent.Count - 1 do
     if Item.Parent[I].Visible then
@@ -1266,7 +1307,7 @@ begin
       else if I > Item.MenuIndex then Under := 0;
 end;
 
-procedure Measure(Item: TMenuItem; var W, H: UINT);
+procedure Measure(Item: TMenuItem; Dpi: Integer; var W, H: UINT);
 var
   DC: HDC;
   S, Key: string;
@@ -1275,13 +1316,13 @@ begin
   if Item.IsLine then
   begin
     W := 16;
-    H := Painter.LineHeight;
+    H := AtDpi(Painter.LineHeight, Dpi);
     Exit;
   end;
   ItemTexts(Item, S, Key);
   DC := GetDC(0);
   try
-    SelectObject(DC, ItemFont(Item));
+    SelectObject(DC, MenuFont(Dpi, Item.Default));
     TH := TextHeight(DC);
     TW := TextWidth(DC, S, 0);
     KW := TextWidth(DC, Key, DT_NOPREFIX);
@@ -1290,20 +1331,25 @@ begin
   end;
   if IsBarItem(Item) then
   begin
-    W := TW + 2 * Painter.BarPadX + LeadOf(Item);
-    H := TH + Painter.BarPadY + Painter.BarGap;
+    W := TW + 2 * AtDpi(Painter.BarPadX, Dpi) + LeadOf(Item, Dpi);
+    H := TH + AtDpi(Painter.BarPadY, Dpi) + AtDpi(Painter.BarGap, Dpi);
   end
   else
   begin
-    W := Painter.TextX + TW;
-    if KW > 0 then Inc(W, ShortcutGap + KW + Painter.KeyRoom) else Inc(W, Painter.ArrowRoom);
-    ItemPads(Item, Over, Under);
-    H := TH + Painter.ItemPad + Over + Under;
+    W := AtDpi(Painter.TextX, Dpi) + TW;
+    if KW > 0 then Inc(W, AtDpi(ShortcutGap, Dpi) + KW + AtDpi(Painter.KeyRoom, Dpi))
+    else Inc(W, AtDpi(Painter.ArrowRoom, Dpi));
+    ItemPads(Item, Dpi, Over, Under);
+    H := TH + AtDpi(Painter.ItemPad, Dpi) + Over + Under;
   end;
-  Dec(W, GetSystemMetrics(SM_CXMENUCHECK) - 1);   // Windows adds its check column to an owner-drawn item
+  // Windows adds its check column to an owner-drawn item: this at 96 dpi, more at a larger DPI, but less than the
+  // metric is there, and for a popup menu at the DPI of its owner. An item is a little too wide then, but its text
+  // never cut off
+  if Assigned(MetricsForDpi) then Dec(W, MetricsForDpi(SM_CXMENUCHECK, 96) - 1)
+  else Dec(W, GetSystemMetrics(SM_CXMENUCHECK) - 1);
 end;
 
-procedure Draw(Item: TMenuItem; DC: HDC; R: TRect; State: UINT);
+procedure Draw(Item: TMenuItem; Dpi: Integer; DC: HDC; R: TRect; State: UINT);
 const
   Checks: array[Boolean] of Word = ($E73E, $E915);   // the check mark, the radio bullet
 var
@@ -1316,7 +1362,7 @@ var
   List: HIMAGELIST;
   Style: UINT;
   Font: HFONT;
-  Over, Under: Integer;
+  Over, Under, Gutter, TextX, ArrowRoom, Inset: Integer;
 begin
   Disabled := State and (ODS_DISABLED or ODS_GRAYED) <> 0;
   Checked := State and ODS_CHECKED <> 0;
@@ -1330,32 +1376,36 @@ begin
   end;
   Flags := 0;
   if State and NoAccel <> 0 then Flags := DT_HIDEPREFIX;
-  Font := ItemFont(Item);
+  Font := MenuFont(Dpi, Item.Default);
   SelectObject(DC, Font);
   ItemTexts(Item, S, Key);
   if IsBarItem(Item) then
   begin
     Fill(DC, R, Ground);
-    Dec(R.Bottom, Painter.BarGap);
+    Dec(R.Bottom, AtDpi(Painter.BarGap, Dpi));
     if not Disabled and (State and (ODS_SELECTED or ODS_HOTLIGHT) <> 0) then
       Painter.MenuBarItem(DC, R, State and ODS_SELECTED <> 0);
     Text(DC, S, R, Flags or DT_CENTER, Fore);
     Exit;
   end;
   Fill(DC, R, Ground);
-  ItemPads(Item, Over, Under);
+  ItemPads(Item, Dpi, Over, Under);
   Inc(R.Top, Over);
   Dec(R.Bottom, Under);
   if Item.IsLine then
   begin
-    Fill(DC, Rect(R.Left + Painter.LineX, (R.Top + R.Bottom) div 2, R.Right - Painter.LineRoom,
+    Fill(DC, Rect(R.Left + AtDpi(Painter.LineX, Dpi), (R.Top + R.Bottom) div 2, R.Right - AtDpi(Painter.LineRoom, Dpi),
       (R.Top + R.Bottom) div 2 + 1), Painter.LineColor(Painter.MenuColor));
     Exit;
   end;
+  Gutter := AtDpi(Painter.Gutter, Dpi);
+  TextX := AtDpi(Painter.TextX, Dpi);
+  ArrowRoom := AtDpi(Painter.ArrowRoom, Dpi);
+  Inset := AtDpi(Painter.BoxInset, Dpi);
   if (State and ODS_SELECTED <> 0) and not Disabled then
-    Painter.Box(DC, Rect(R.Left + Painter.BoxInset, R.Top, R.Right - Painter.BoxInset, R.Bottom),
-      Painter.BoxStrong, Painter.MenuColor);
-  CR := Rect(R.Left + Painter.CheckInset, R.Top + 2, R.Left + Painter.Gutter - Painter.CheckInset, R.Bottom - 2);
+    Painter.Box(DC, Rect(R.Left + Inset, R.Top, R.Right - Inset, R.Bottom), Painter.BoxStrong, Painter.MenuColor);
+  Inset := AtDpi(Painter.CheckInset, Dpi);
+  CR := Rect(R.Left + Inset, R.Top + AtDpi(2, Dpi), R.Left + Gutter - Inset, R.Bottom - AtDpi(2, Dpi));
   Images := Item.GetImageList;
   HasImage := (Images <> nil) and (Item.ImageIndex >= 0) and (Item.ImageIndex < Images.Count);
   if Checked and (HasImage or Painter.CheckBoxed) then Painter.Box(DC, CR, True, Painter.MenuColor, Disabled);
@@ -1366,19 +1416,19 @@ begin
     if Disabled then
       if Images = KnownImages.FFor then List := KnownImages.FDisabled.Handle
       else Style := Style or ILD_BLEND50;
-    ImageList_Draw(List, Item.ImageIndex, DC, R.Left + (Painter.Gutter - Images.Width) div 2,
+    ImageList_Draw(List, Item.ImageIndex, DC, R.Left + (Gutter - Images.Width) div 2,
       R.Top + (R.Bottom - R.Top - Images.Height) div 2, Style);
   end
   else if Checked then
-    Glyph(DC, Checks[Item.RadioItem], Painter.CheckHeight, CR, Fore);
+    Glyph(DC, Checks[Item.RadioItem], AtDpi(Painter.CheckHeight, Dpi), CR, Fore);
   SelectObject(DC, Font);
-  Text(DC, S, Rect(R.Left + Painter.TextX, R.Top, R.Right - Painter.ArrowRoom, R.Bottom), Flags or DT_LEFT, Fore);
+  Text(DC, S, Rect(R.Left + TextX, R.Top, R.Right - ArrowRoom, R.Bottom), Flags or DT_LEFT, Fore);
   if Key <> '' then
-    Text(DC, Key, Rect(R.Left + Painter.TextX, R.Top, R.Right - Painter.KeyRoom, R.Bottom),
+    Text(DC, Key, Rect(R.Left + TextX, R.Top, R.Right - AtDpi(Painter.KeyRoom, Dpi), R.Bottom),
       DT_RIGHT or DT_NOPREFIX, KeyFore);
   // a submenu's arrow, centred in its room (Windows' own is clipped off: HandleMenuMessage)
   if Item.Count > 0 then
-    Painter.Arrow(DC, R.Right - Painter.ArrowRoom div 2, (R.Top + R.Bottom) div 2, False, KeyFore);
+    Painter.Arrow(DC, R.Right - ArrowRoom div 2, (R.Top + R.Bottom) div 2, False, KeyFore, Dpi);
 end;
 
 // a menu's ground, for SetMenuInfo
@@ -1404,25 +1454,33 @@ begin
   DrawMenuBar(Form.Handle);
 end;
 
-// Menu's items, or the popup menus' with no Menu: True when one was measured or drawn
-function HandleMenuMessage(var Message: TMessage; Menu: TMenu): Boolean;
+// the items of Form's menu, or the popup menus' without one: True when one was measured or drawn
+function HandleMenuMessage(var Message: TMessage; Form: TCustomForm): Boolean;
 
-  function Find(ID: UINT): TMenuItem;
+  function Find(ID: UINT; out Dpi: Integer): TMenuItem;
   var
     I: Integer;
   begin
     Result := nil;
-    if Menu <> nil then Result := Menu.FindItem(ID, fkCommand)
+    Dpi := 0;
+    if (Form <> nil) and (Form.Menu <> nil) then
+    begin
+      Result := Form.Menu.FindItem(ID, fkCommand);
+      Dpi := DpiOf(Form.Handle);     // the menu's WindowHandle is 0 while the VCL gives the window its menu
+    end
     else
       for I := 0 to PopupList.Count - 1 do
       begin
         Result := TPopupMenu(PopupList[I]).FindItem(ID, fkCommand);
-        if Result <> nil then Exit;
+        if Result = nil then Continue;
+        Dpi := DpiAt(TPopupMenu(PopupList[I]).PopupPoint);
+        Exit;
       end;
   end;
 
 var
   Item: TMenuItem;
+  Dpi: Integer;
   B: TBuffer;
   R: TRect;
 begin
@@ -1435,27 +1493,27 @@ begin
       with PMeasureItemStruct(Message.LParam)^ do
         if CtlType = ODT_MENU then
         begin
-          Item := Find(itemID);
+          Item := Find(itemID, Dpi);
           Result := Item <> nil;
-          if Result then Measure(Item, itemWidth, itemHeight);
+          if Result then Measure(Item, Dpi, itemWidth, itemHeight);
         end;
     WM_DRAWITEM:
       with PDrawItemStruct(Message.LParam)^ do
         if CtlType = ODT_MENU then
         begin
-          Item := Find(itemID);
+          Item := Find(itemID, Dpi);
           Result := Item <> nil;
           if Result then
           begin
             R := rcItem;
             if IsBarItem(Item) then
             begin
-              Inc(R.Left, LeadOf(Item));
-              Dec(R.Top, Painter.BarRise);
-              Inc(R.Bottom, Painter.BarSink);
+              Inc(R.Left, LeadOf(Item, Dpi));
+              Dec(R.Top, AtDpi(Painter.BarRise, Dpi));
+              Inc(R.Bottom, AtDpi(Painter.BarSink, Dpi));
             end;
             B := BeginBuffer(hDC, R);
-            Draw(Item, B.DC, R, itemState);
+            Draw(Item, Dpi, B.DC, R, itemState);
             EndBuffer(B);
             // Windows draws a submenu's arrow after the item, white on a selected one: kept off the item
             if (Item.Count > 0) and not IsBarItem(Item) then
@@ -1624,9 +1682,11 @@ end;
 { TToolSizeHook }
 
 // The VCL takes a bar's old buttons away only after it has set the size of the new ones. With a drop-down button among
-// them Windows adds its padding to the size, and the VCL keeps what it reads back: larger at each change of the DPI
+// them Windows adds its padding to the size, and the VCL keeps what it reads back: larger at each change of the DPI.
+// Windows does it by itself too as the DPI changes: a VCL that does not follow the DPI would leave it so
 procedure TToolSizeHook.WndProc(var Message: TMessage);
 begin
+  if Message.Msg = WM_DPICHANGED_BEFOREPARENT then Exit;
   if Message.Msg = TB_SETBUTTONSIZE then
     while FControl.Perform(TB_DELETEBUTTON, 0, 0) <> 0 do ;
   inherited WndProc(Message);
@@ -2939,7 +2999,7 @@ var
 begin
   Form := GetParentForm(Control);
   Result := Size;
-  if (Form <> nil) and (TForm(Form).PixelsPerInch > 0) then Result := MulDiv(Size, TForm(Form).PixelsPerInch, 96);
+  if (Form <> nil) and (TForm(Form).PixelsPerInch > 0) then Result := AtDpi(Size, TForm(Form).PixelsPerInch);
 end;
 
 // On a tool bar the box is as high as the buttons: with each size, as when its list opens, Windows makes it as high as
@@ -3764,8 +3824,8 @@ begin
     with PWindowPos(LParam)^ do
       if (flags and SWP_NOMOVE = 0) and (Abs(y - BarItem.Bottom) <= 1) and (x < BarItem.Right) then
       begin
-        Inc(x, BarShift);
-        Inc(y, Painter.BarDrop);
+        Inc(x, BarShift.X);
+        Inc(y, BarShift.Y);
       end;
   Painter.MenuMessage(Wnd, Msg, LParam);
   if Msg = WM_NCPAINT then
@@ -4072,6 +4132,13 @@ begin
 end;
 
 // what Owner owns, and what that owns: a frame has its controls, a control can have others in it
+// Windows asks for the sizes of Menu's items again
+procedure Remeasure(Menu: TMenu);
+begin
+  // the bar's own items are made again by a change of the first one
+  if Menu.Items.Count > 0 then TMenuItemAccess(Menu.Items[0]).MenuChanged(True);
+end;
+
 procedure TFormHook.HookComponents(Owner: TComponent);
 var
   C: TComponent;
@@ -4086,8 +4153,7 @@ begin
     if C is TMenu then
     begin
       TMenu(C).OwnerDraw := True;
-      // OwnerDraw makes the submenus again, not the bar's own items: a change of the first one does
-      if TMenu(C).Items.Count > 0 then TMenuItemAccess(TMenu(C).Items[0]).MenuChanged(True);
+      Remeasure(TMenu(C));     // OwnerDraw makes the submenus again, not the bar's own items
     end
     else
       for J := Low(Hooks) to High(Hooks) do
@@ -4192,16 +4258,21 @@ begin
       if GetSubMenu(Bar, I) = HMENU(Message.WParam) then
       begin
         BarOpen := (Message.Msg = WM_INITMENUPOPUP) and GetMenuItemRect(Form.Handle, Bar, I, BarItem);
-        if I = 0 then BarShift := Painter.BarLead else BarShift := 0;
+        BarShift := Point(AtDpi(Painter.BarLead, DpiOf(Form.Handle)) * Ord(I = 0),
+          AtDpi(Painter.BarDrop, DpiOf(Form.Handle)));
       end;
   end;
   if (Message.Msg = CM_SHOWINGCHANGED) and Form.Showing and Painter.Dark and (Form.Parent = nil) then
     ShowPainted(Message)
-  else if not HandleMenuMessage(Message, Form.Menu) then inherited WndProc(Message);
+  else if not HandleMenuMessage(Message, Form) then inherited WndProc(Message);
   // the VCL makes the bar's menu again when its items change
   if Message.Msg = CM_MENUCHANGED then ShowBar(Form);
   // RAD Studio's form tells its new DPI only once all on it is scaled
-  if Message.Msg = WM_DPICHANGED then EnumChildWindows(Form.Handle, @FitCombo, 0);
+  if Message.Msg = WM_DPICHANGED then
+  begin
+    EnumChildWindows(Form.Handle, @FitCombo, 0);
+    if Form.Menu <> nil then Remeasure(Form.Menu);
+  end;
   Painter.FormMessage(Form, Message);
 end;
 
@@ -4240,7 +4311,7 @@ const
   TitleRise = 3;              // of the items' boxes over the items, whose height is Windows' ...
   TitleSink = 2;              // ... and under them
   TitleRoom = 3;              // under the boxes
-  TitleIcon = 20;             // a size the program's icon has, so that it is not scaled
+  TitleIcon = 20;             // a size the program's icon has, so that it is not scaled at 96 dpi
   NameGap = 10;               // beside the document's box
   NamePad = 9;                // in it beside the name, with its edge
   CloseHot = $1C2BC4;         // Windows' red of the close button under the mouse
@@ -4254,7 +4325,7 @@ const
   SizeEdge = 6;               // of a dialog that can be sized: as near to its edge the mouse does that
   WM_UAHDRAWMENU = $0091;     // Windows draws a menu bar's ground
 
-  // Round a menu, as measured: its corners, a line outside it in HotShade, and a shadow (ShadowFlyout) moved down, a
+  // Round a menu, as measured at 96 dpi: its corners, a line outside it in HotShade, and a shadow (ShadowFlyout) moved down, a
   // Gaussian blur of ShadowBlur px that is gone ShadowRoom px from it
   MenuRadius = 6;
   ShadowBlur = 4;
@@ -4372,7 +4443,8 @@ type
     FMouseForm: HWND;               // the form whose title row the mouse is in ...
     FHot, FDown: Integer;           // ... the button under it, the one pressed (HTCLOSE and the like, 0: none)
     FTop: Integer;                  // of the window whose client area is worked out
-    FIcon: HICON;                   // the program's, for the title row
+    FIcon: HICON;                   // the program's, for the title row ...
+    FIconSize: Integer;             // ... at the DPI it was drawn for last
     FMarks: array of record         // MarkOf's
       Radio, OnBar: Boolean;
       State, Width, Height: Integer;
@@ -4390,6 +4462,7 @@ type
     procedure TakeTitle(Form: TCustomForm);
     procedure TakeCaption(Form: TCustomForm);
     procedure CutTitle(Form: TCustomForm; var Place: TWindowPos);
+    function TitleSize(Form: TCustomForm; Size: Integer): Integer;
     procedure TitlePlaces(Form: TCustomForm; out Row, Items: TRect);
     function TitleHit(Form: TCustomForm; X, Y: Integer): Integer;
     procedure DrawTitleButtons(Form: TCustomForm; DC: HDC; const Row, Items: TRect; Ground: TColor);
@@ -4416,7 +4489,7 @@ type
     procedure MenuMessage(Wnd: HWND; Msg: UINT; LParam: LPARAM); override;
     procedure MenuFrame(DC: HDC; Wnd: HWND); override;
     procedure TaskMessage(Wnd: HWND; Msg: UINT; WParam: WPARAM); override;
-    procedure Arrow(DC: HDC; X, Y: Integer; Down: Boolean; Color: TColor); override;
+    procedure Arrow(DC: HDC; X, Y: Integer; Down: Boolean; Color: TColor; Dpi: Integer = 96); override;
     function LineColor(Ground: TColor): TColor; override;
     procedure ToolBar(DC: HDC; Bar: TToolBar; const R: TRect); override;
     function ToolBarRoom(Bar: TToolBar; out Room: TRect): Boolean; override;
@@ -4511,6 +4584,7 @@ var
     DC: HDC;
   end;
   ArrowDC: HDC;                // TColorPainter.Arrow's
+  ArrowSize: Integer;          // its bitmap's width and height
   ArrowBits: PPixels;
 
 // a rounded box of corners alone in these colours, kept until the program ends
@@ -5079,7 +5153,7 @@ begin
   with TTitleRow.Create(Form) do
   begin
     Top := -1;                // over the tool bar
-    Height := TitleRise + TitleRoom;
+    Height := TitleSize(Form, TitleRise + TitleRoom);
     Align := alTop;
     Parent := Form;
   end;
@@ -5134,6 +5208,12 @@ begin
   OffsetRect(R, -W.Left, -W.Top);
 end;
 
+// Size at the DPI of Form, for its title row; a dialog's caption has one size at every DPI
+function TColorPainter.TitleSize(Form: TCustomForm; Size: Integer): Integer;
+begin
+  if HasCaption(Form) then Result := Size else Result := AtDpi(Size, DpiOf(Form.Handle));
+end;
+
 // the title row and, in it, the boxes of the menu bar's items with the room before them, from the window's corner; a
 // dialog's caption, without items: Items tells where the buttons are, which end TitleRoom under it
 procedure TColorPainter.TitlePlaces(Form: TCustomForm; out Row, Items: TRect);
@@ -5150,12 +5230,12 @@ begin
   if BarItemPlace(Form, 0, Items) and BarItemPlace(Form, GetMenuItemCount(GetMenu(Form.Handle)) - 1, Last) then
   begin
     Items.Right := Last.Right;
-    Dec(Items.Top, BarRise);
-    Inc(Items.Bottom, BarSink);
+    Dec(Items.Top, TitleSize(Form, BarRise));
+    Inc(Items.Bottom, TitleSize(Form, BarSink));
   end
   else
-    Items := Rect(C.Left, 0, C.Left + BarLead, 0);
-  Row := Rect(C.Left, 0, C.Right, Items.Bottom + TitleRoom);
+    Items := Rect(C.Left, 0, C.Left + TitleSize(Form, BarLead), 0);
+  Row := Rect(C.Left, 0, C.Right, Items.Bottom + TitleSize(Form, TitleRoom));
 end;
 
 // how many of TitleButtons Form has
@@ -5197,9 +5277,9 @@ begin
     Exit;
   end;
   if Result <> 0 then Exit;
-  I := (Row.Right - 1 - X) div TitleButtonWidth;
-  if (I < TitleButtonCount(Form)) and (Y < Items.Bottom + TitleRoom) then Result := TitleButtons[I]
-  else if X < Items.Left + BarLead then Result := HTSYSMENU
+  I := (Row.Right - 1 - X) div TitleSize(Form, TitleButtonWidth);
+  if (I < TitleButtonCount(Form)) and (Y < Items.Bottom + TitleSize(Form, TitleRoom)) then Result := TitleButtons[I]
+  else if X < Items.Left + TitleSize(Form, BarLead) then Result := HTSYSMENU
   else if X < Items.Right then Result := HTMENU
   else Result := HTCAPTION;
 end;
@@ -5210,13 +5290,13 @@ var
   R: TRect;
   Ink: TColor;
   Sign: Word;
-  I: Integer;
+  I, Width: Integer;
   Pressed: Boolean;
 begin
+  Width := TitleSize(Form, TitleButtonWidth);
   for I := 0 to TitleButtonCount(Form) - 1 do
   begin
-    R := Rect(Row.Right - (I + 1) * TitleButtonWidth, Row.Top, Row.Right - I * TitleButtonWidth,
-      Items.Bottom + TitleRoom);
+    R := Rect(Row.Right - (I + 1) * Width, Row.Top, Row.Right - I * Width, Items.Bottom + TitleSize(Form, TitleRoom));
     Ink := Inked(Ground, ShadeOn(Ground).Title[GetActiveWindow = Form.Handle]);
     if (FMouseForm = Form.Handle) and (FHot = TitleButtons[I]) then
     begin
@@ -5233,7 +5313,7 @@ begin
       end;
     end;
     if (TitleButtons[I] = HTMAXBUTTON) and IsZoomed(Form.Handle) then Sign := RestoreSign else Sign := TitleSigns[I];
-    Glyph(DC, Sign, TitleSignSize, Rect(R.Left, Items.Top, R.Right, Items.Bottom), Ink, False);
+    Glyph(DC, Sign, TitleSize(Form, TitleSignSize), Rect(R.Left, Items.Top, R.Right, Items.Bottom), Ink, False);
   end;
 end;
 
@@ -5298,31 +5378,39 @@ var
   B: TBuffer;
   Inside: TColor;
   Name: string;
-  I, Room: Integer;
+  I, Room, Gap, Pad: Integer;
 begin
   TitlePlaces(Form, Row, Items);
   B := BeginBuffer(DC, Row);
   Fill(B.DC, Row, BarColor);
   // all is in the middle of the items' boxes
-  if FIcon = 0 then FIcon := LoadImage(MainInstance, 'MAINICON', IMAGE_ICON, TitleIcon, TitleIcon, 0);
+  I := TitleSize(Form, TitleIcon);
+  if FIconSize <> I then
+  begin
+    if FIcon <> 0 then DestroyIcon(FIcon);
+    FIcon := LoadImage(MainInstance, 'MAINICON', IMAGE_ICON, I, I, 0);
+    FIconSize := I;
+  end;
   if FIcon <> 0 then
-    DrawIconEx(B.DC, Items.Left + (BarLead - TitleIcon) div 2, (Items.Top + Items.Bottom - TitleIcon) div 2, FIcon,
-      TitleIcon, TitleIcon, 0, 0, DI_NORMAL);
+    DrawIconEx(B.DC, Items.Left + (TitleSize(Form, BarLead) - I) div 2, (Items.Top + Items.Bottom - I) div 2, FIcon,
+      I, I, 0, 0, DI_NORMAL);
   // the document of a caption 'Document - Program'
   Name := TFormAccess(Form).Caption;
   I := Length(Name);
   while (I > 0) and (Copy(Name, I, 3) <> ' - ') do Dec(I);
   Name := Copy(Name, 1, I - 1);
-  R := Rect(Items.Right + NameGap, Items.Top, Row.Right - Length(TitleButtons) * TitleButtonWidth - NameGap,
+  Gap := TitleSize(Form, NameGap);
+  Pad := TitleSize(Form, NamePad);
+  R := Rect(Items.Right + Gap, Items.Top, Row.Right - Length(TitleButtons) * TitleSize(Form, TitleButtonWidth) - Gap,
     Items.Bottom);
-  Room := R.Right - R.Left - 2 * NamePad;
-  if (Name <> '') and (Room > 2 * NamePad) then
+  Room := R.Right - R.Left - 2 * Pad;
+  if (Name <> '') and (Room > 2 * Pad) then
   begin
-    SelectObject(B.DC, Screen.MenuFont.Handle);
-    R.Right := R.Left + Min(TextWidth(B.DC, Name, DT_NOPREFIX), Room) + 2 * NamePad;
+    SelectObject(B.DC, MenuFont(DpiOf(Form.Handle)));
+    R.Right := R.Left + Min(TextWidth(B.DC, Name, DT_NOPREFIX), Room) + 2 * Pad;
     Inside := Blend(BarColor, clWhite, ShadeOn(BarColor).Fill / 255);
     RoundBox(B.DC, R, Inside, Hot(BarColor), BarColor);
-    InflateRect(R, -NamePad, 0);
+    InflateRect(R, -Pad, 0);
     Text(B.DC, Name, R, DT_NOPREFIX or DT_END_ELLIPSIS, Blend(Inside, InkOn(BarColor),
       ShadeOn(BarColor).Title[GetActiveWindow = Form.Handle]));
   end;
@@ -5344,7 +5432,7 @@ begin
   end;
   DC := GetWindowDC(Form.Handle);
   TitlePlaces(Form, Row, Items);
-  ExcludeClipRect(DC, Items.Left + BarLead, Items.Top, Items.Right, Items.Bottom);
+  ExcludeClipRect(DC, Items.Left + TitleSize(Form, BarLead), Items.Top, Items.Right, Items.Bottom);
   DrawTitleRow(Form, DC);
   ReleaseDC(Form.Handle, DC);
 end;
@@ -5436,7 +5524,8 @@ begin
     TitlePlaces(Form, Row, Items);
     GetWindowRect(Form.Handle, W);
     with TWMNCHitMessage(Message) do
-      YCursor := EnsureRange(YCursor, W.Top + Items.Top + BarRise, W.Top + Items.Bottom - BarSink - 1);
+      YCursor := EnsureRange(YCursor, W.Top + Items.Top + TitleSize(Form, BarRise),
+        W.Top + Items.Bottom - TitleSize(Form, BarSink) - 1);
   end;
   Hit := 0;
   if Message.Msg <> WM_NCMOUSELEAVE then
@@ -5483,7 +5572,8 @@ begin
   case Message.Msg of
     WM_NCACTIVATE, WM_SETTEXT, WM_UAHDRAWMENU:
       ShowTitle(Form);
-    WM_SIZE:
+    // for a new DPI the bar was measured again
+    WM_SIZE, WM_DPICHANGED:
       if HasTitleRow(Form) then
       begin
         // not in the others, which can come before the form knows its new size: the VCL would give it the old one again
@@ -5505,7 +5595,7 @@ begin
         // the menu bar stays in one row, beside the buttons
         TitlePlaces(Form, Row, Items);
         with PMinMaxInfo(Message.LParam)^.ptMinTrackSize do
-          X := Max(X, Items.Right + Length(TitleButtons) * TitleButtonWidth + Row.Left);
+          X := Max(X, Items.Right + Length(TitleButtons) * TitleSize(Form, TitleButtonWidth) + Row.Left);
       end;
     WM_WINDOWPOSCHANGING:
       // Windows has a maximized window without WS_CAPTION cover the taskbar. Its frame is off the screen but at the
@@ -5611,15 +5701,15 @@ const
   end;
 
   // the shadow of 0 to Size at the pixel X, in one direction
-  function Part(X, Size: Integer): Single;
+  function Part(X, Size, Blur: Integer): Single;
   begin
-    Result := Weight((X + 0.5) / ShadowBlur) - Weight((X + 0.5 - Size) / ShadowBlur);
+    Result := Weight((X + 0.5) / Blur) - Weight((X + 0.5 - Size) / Blur);
   end;
 
 var
   Shadow: HWND;
   R: TRect;
-  W, H, X, Y, I, Inner: Integer;
+  W, H, X, Y, I, Inner, Dpi, Radius, Room, Lower, Blur: Integer;
   Across: array of Single;
   Down, Fill, Line, Alpha: Single;
   DC: HDC;
@@ -5634,32 +5724,37 @@ var
   end;
 
 begin
+  Dpi := DpiOf(Wnd);
+  Radius := AtDpi(MenuRadius, Dpi);
+  Room := AtDpi(ShadowRoom, Dpi);
+  Lower := AtDpi(ShadowDown, Dpi);
+  Blur := AtDpi(ShadowBlur, Dpi);
   GetWindowRect(Wnd, R);
   W := R.Right - R.Left;
   H := R.Bottom - R.Top;
-  Size.cx := W + 2 * ShadowRoom;
-  Size.cy := H + 2 * ShadowRoom + ShadowDown;
+  Size.cx := W + 2 * Room;
+  Size.cy := H + 2 * Room + Lower;
   Region := CreateRectRgn(0, 0, W, H);
   DC := PixelDC(Size.cx, Size.cy, Bits);
   SetLength(Across, Size.cx);
-  for X := 0 to Size.cx - 1 do Across[X] := Part(X - ShadowRoom, W);
+  for X := 0 to Size.cx - 1 do Across[X] := Part(X - Room, W, Blur);
   I := 0;
-  for Y := -ShadowRoom to Size.cy - ShadowRoom - 1 do
+  for Y := -Room to Size.cy - Room - 1 do
   begin
-    Down := Part(Y - ShadowDown, H);
+    Down := Part(Y - Lower, H, Blur);
     // where the row's pixels begin that are the menu's alone: they stay 0
     if (Y < 0) or (Y >= H) then Inner := W
-    else if (Y < MenuRadius) or (Y >= H - MenuRadius) then Inner := MenuRadius
+    else if (Y < Radius) or (Y >= H - Radius) then Inner := Radius
     else Inner := 0;
-    X := -ShadowRoom;
-    while X < W + ShadowRoom do
+    X := -Room;
+    while X < W + Room do
     begin
       if (X = Inner) and (W > 2 * Inner) then
       begin
         Inc(I, W - 2 * Inner);
         X := W - Inner;
       end;
-      Fill := RoundPart(X, Y, W, H, MenuRadius);
+      Fill := RoundPart(X, Y, W, H, Radius);
       if Fill < 1 then
       begin
         if (X >= 0) and (Y >= 0) and (X < W) and (Y < H) then
@@ -5668,8 +5763,8 @@ begin
           CombineRgn(Region, Region, Pixel, RGN_DIFF);
           DeleteObject(Pixel);
         end;
-        Line := RoundPart(X + 1, Y + 1, W + 2, H + 2, MenuRadius + 1) - Fill;
-        Alpha := 1 - (1 - Shade.Shadow * Across[X + ShadowRoom] * Down) * (1 - HotShade * Line) * (1 - Fill);
+        Line := RoundPart(X + 1, Y + 1, W + 2, H + 2, Radius + 1) - Fill;
+        Alpha := 1 - (1 - Shade.Shadow * Across[X + Room] * Down) * (1 - HotShade * Line) * (1 - Fill);
         Bits[I] := Cardinal(Round(255 * Alpha)) shl 24;
         if Fill > 0 then
           Bits[I] := Bits[I] or Channel(GetRValue(Ground)) shl 16 or Channel(GetGValue(Ground)) shl 8 or
@@ -5686,7 +5781,7 @@ begin
     Shadow := CreateWindowEx(ExStyle, 'STATIC', nil, WS_POPUP or WS_DISABLED, 0, 0, 0, 0, 0, 0, HInstance, nil);
     SetProp(Wnd, ShadowProp, Shadow);
   end;
-  At := Point(R.Left - ShadowRoom, R.Top - ShadowRoom);
+  At := Point(R.Left - Room, R.Top - Room);
   Zero := Point(0, 0);
   UpdateLayeredWindow(Shadow, 0, @At, @Size, DC, @Zero, 0, @ByOpacity, 2 {ULW_ALPHA});
   FreeWithBitmap(DC);
@@ -5734,11 +5829,31 @@ begin
 end;
 
 // blended with what is there in a bitmap of its own: the single pixels of a DC take long
-procedure TColorPainter.Arrow(DC: HDC; X, Y: Integer; Down: Boolean; Color: TColor);
+procedure TColorPainter.Arrow(DC: HDC; X, Y: Integer; Down: Boolean; Color: TColor; Dpi: Integer);
 const
-  Size = 8;
-  // one half of the chevron pointing down, from its end to its middle: how much of each pixel it covers, in %
-  Cover: array[0..4, 0..3] of Byte = ((40, 0, 0, 0), (92, 84, 0, 0), (6, 97, 80, 0), (0, 6, 97, 80), (0, 0, 6, 92));
+  Wide = 4;                    // one half of the chevron pointing down, from its end to its middle, at 96 dpi
+  Deep = 5;
+  // how much of each of its pixels it covers, in %
+  Cover: array[0..Deep - 1, 0..Wide - 1] of Byte =
+    ((40, 0, 0, 0), (92, 84, 0, 0), (6, 97, 80, 0), (0, 6, 97, 80), (0, 0, 6, 92));
+var
+  Half, Size: Integer;
+
+  // the same of the pixel I, J at another DPI: of a line 1.4 px wide at 96 dpi, cut off across its end
+  function Part(I, J: Integer): Integer;
+  var
+    Zoom, Across, Along: Single;
+  begin
+    if Half = Wide then
+    begin
+      Result := Cover[J, I];
+      Exit;
+    end;
+    Zoom := Half / Wide;
+    Across := Abs(J - I - 0.53 * Zoom) / Sqrt(2);
+    Along := (I + J + 1 - Zoom) / Sqrt(2);
+    Result := Round(100 * EnsureRange(0.7 * Zoom + 0.5 - Across, 0, 1) * EnsureRange(Along + 0.5, 0, 1));
+  end;
 
   procedure Dot(Along, Across, Part: Integer);
   var
@@ -5749,32 +5864,39 @@ const
   end;
 
 var
-  I, J: Integer;
+  I, J, Covered: Integer;
 begin
-  if ArrowDC = 0 then ArrowDC := PixelDC(Size, Size, ArrowBits);
+  Half := AtDpi(Wide, Dpi);
+  Size := 2 * Half;
+  if Size <> ArrowSize then
+  begin
+    if ArrowDC <> 0 then FreeWithBitmap(ArrowDC);
+    ArrowDC := PixelDC(Size, Size, ArrowBits);
+    ArrowSize := Size;
+  end;
   Color := Swapped(ColorToRGB(Color));
   if Down then
   begin
-    Dec(X, 3);
-    Dec(Y, 2);
+    Dec(X, Half - 1);
+    Dec(Y, Half div 2);
   end
   else
   begin
-    Dec(X);
-    Dec(Y, 4);
+    Dec(X, Half div 4);
+    Dec(Y, Half);
   end;
   BitBlt(ArrowDC, 0, 0, Size, Size, DC, X, Y, SRCCOPY);
   GdiFlush;                    // the pixels are there
-  for J := 0 to High(Cover) do
-    for I := 0 to High(Cover[J]) do
-      if Cover[J, I] > 0 then
-      begin
-        Dot(I, J, Cover[J, I]);
-        Dot(Size - 1 - I, J, Cover[J, I]);
-      end;
+  for J := 0 to AtDpi(Deep, Dpi) - 1 do
+    for I := 0 to Half - 1 do
+    begin
+      Covered := Part(I, J);
+      if Covered = 0 then Continue;
+      Dot(I, J, Covered);
+      Dot(Size - 1 - I, J, Covered);
+    end;
   BitBlt(DC, X, Y, Size, Size, ArrowDC, 0, 0, SRCCOPY);
 end;
-
 function TColorPainter.LineColor(Ground: TColor): TColor;
 begin
   Result := Inked(Ground, ShadeOn(Ground).Line);
@@ -7074,11 +7196,15 @@ begin
     if Buffers[I].DC <> 0 then FreeWithBitmap(Buffers[I].DC);
   for I := 0 to High(Corners) do FreeWithBitmap(Corners[I].DC);
   if ArrowDC <> 0 then FreeWithBitmap(ArrowDC);
-  BoldFont.Free;
+  MenuFonts[False].Free;
+  MenuFonts[True].Free;
 end;
 
 initialization
   AddStudioThemes;
+  @WindowDpi := GetProcAddress(GetModuleHandle(user32), 'GetDpiForWindow');
+  @MetricsForDpi := GetProcAddress(GetModuleHandle(user32), 'GetSystemMetricsForDpi');
+  @MonitorDpi := GetProcAddress(LoadLibrary('shcore.dll'), 'GetDpiForMonitor');
 
 finalization
   FreeAll;
