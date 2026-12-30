@@ -3068,8 +3068,8 @@ end;
 const
   BarClass = 'ThemeUi.Bar';
   BarKinds: array[Boolean] of TBarKind = (dbHorizontal, dbVertical);
-  BarThumb = 8;                // the thumb's width
-  BarSign = 8;                 // the arrows' size
+  BarThumb = 8;                // the thumb's width, at 96 dpi
+  BarSign = 8;                 // the arrows' size, there too
   // Visual Studio's colours of its dark theme, as opacities of white, in a light one of black, over the pane:
   // ScrollBarBackground, ScrollBarThumbBackground, ScrollBarArrowGlyph (the thumb's under the mouse too), that of a bar
   // without a thumb
@@ -3126,6 +3126,40 @@ begin
   if FControl.HandleAllocated then Result := FControl.Handle else Result := 0;
 end;
 
+// Info, of the bar Kind of Wnd or (Control) of a scroll bar's own window, as GetScrollBarInfo gives it: for the system's
+// DPI. Made as Windows has the bar, for the window's
+procedure FitBar(Wnd: HWND; Kind: TBarKind; Control: Boolean; var Info: TScrollBarInfo);
+var
+  Before, Button, Size: Integer;
+
+  function Moved(Place: Integer): Integer;
+  begin
+    Result := Button + MulDiv(Place - Before, Size - 2 * Button, Size - 2 * Before);
+  end;
+
+begin
+  if not Assigned(MetricsForDpi) then Exit;
+  Before := Info.dxyLineButton;
+  Button := MetricsForDpi(SM_CYVSCROLL, ThemeUi_DpiOf(Wnd));
+  if (Button = Before) or (Button = GetSystemMetrics(SM_CYVSCROLL)) then Exit;
+  // its side at the client area is where it is
+  if Kind = dbVertical then
+  begin
+    if not Control then Info.rcScrollBar.Right := Info.rcScrollBar.Left + Button;
+    Size := Info.rcScrollBar.Bottom - Info.rcScrollBar.Top;
+  end
+  else
+  begin
+    if not Control then Info.rcScrollBar.Bottom := Info.rcScrollBar.Top + Button;
+    Size := Info.rcScrollBar.Right - Info.rcScrollBar.Left;
+  end;
+  Button := Min(Button, Size div 2);
+  Info.dxyLineButton := Button;
+  if (Info.xyThumbBottom <= Info.xyThumbTop) or (Size <= 2 * Before) then Exit;
+  Info.xyThumbTop := Moved(Info.xyThumbTop);
+  Info.xyThumbBottom := Moved(Info.xyThumbBottom);
+end;
+
 // where the control has the bar Kind (not the corner) now, False without one that is seen
 function TBarCovers.Find(Kind: TBarKind; Style: Longint; out Info: TScrollBarInfo): Boolean;
 const
@@ -3147,6 +3181,7 @@ begin
   Info.cbSize := SizeOf(Info);
   Result := GetScrollBarInfo(Window, Which, Info) and
     (Info.rgstate[0] and STATE_SYSTEM_INVISIBLE = 0) and not IsRectEmpty(Info.rcScrollBar);
+  if Result then FitBar(Window, Kind, FControl is TScrollBar, Info);
 end;
 
 procedure TBarCovers.Follow(Raised: Boolean);
@@ -3239,6 +3274,7 @@ var
   R, Thumb, First, Last: TRect;
   Ground, Track, Ink: TColor;
   Off: Boolean;
+  Dpi, Wide: Integer;
 
   procedure Sign(AtEnd: Boolean; const Place: TRect; Part: TBarPart);
   var
@@ -3247,7 +3283,7 @@ var
     if Off then Color := Inked(Ground, BarOffShade)
     else if FBars[Kind].Hot = Part then Color := InkOn(Ground)
     else Color := Inked(Ground, BarHotShade);
-    Glyph(B.DC, Signs[Kind, AtEnd], BarSign, Place, Color, False);
+    Glyph(B.DC, Signs[Kind, AtEnd], ThemeUi_AtDpi(BarSign, Dpi), Place, Color, False);
   end;
 
 begin
@@ -3255,6 +3291,8 @@ begin
   OffsetRect(R, -R.Left, -R.Top);
   if FControl is TScrollBar then Ground := TControlAccess(FControl.Parent).Color else Ground := GroundOf(FControl);
   Track := Inked(Ground, BarTrackShade);
+  Dpi := ThemeUi_DpiOf(Window);
+  Wide := ThemeUi_AtDpi(BarThumb, Dpi);
   B := BeginBuffer(DC, R);
   Fill(B.DC, R, Track);
   if Kind <> dbCorner then
@@ -3268,13 +3306,13 @@ begin
       begin
         First.Bottom := dxyLineButton;
         Last.Top := R.Bottom - dxyLineButton;
-        Thumb := Bounds((R.Right - BarThumb) div 2, xyThumbTop, BarThumb, xyThumbBottom - xyThumbTop);
+        Thumb := Bounds((R.Right - Wide) div 2, xyThumbTop, Wide, xyThumbBottom - xyThumbTop);
       end
       else
       begin
         First.Right := dxyLineButton;
         Last.Left := R.Right - dxyLineButton;
-        Thumb := Bounds(xyThumbTop, (R.Bottom - BarThumb) div 2, xyThumbBottom - xyThumbTop, BarThumb);
+        Thumb := Bounds(xyThumbTop, (R.Bottom - Wide) div 2, xyThumbBottom - xyThumbTop, Wide);
       end;
       Sign(False, First, bpFirst);
       Sign(True, Last, bpLast);
