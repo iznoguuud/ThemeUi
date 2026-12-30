@@ -140,6 +140,8 @@ In the dark themes also:
 | `ThemeUi_SetCaptions(Value)` | `False`: dialogs keep Windows' title bar instead of the large caption |
 | `ThemeUi_SetBorder(Value)` | `False`: in the themes with colours windows, dialogs and message boxes have no line round them. Without this call they have the one Windows 11 draws, in Windows' colours for an active window and one that is not. For the windows there already too |
 | `ThemeUi_Exclude([Classes])` | Controls of these classes, and those in them, keep Windows' own colours in a dark or a tinted theme |
+| `ThemeUi_DpiOf(Wnd)` | The DPI Windows lays out a window for: [a control that draws itself](#a-control-that-draws-itself-at-every-dpi) goes by it. Needs no theme |
+| `ThemeUi_AtDpi(Size, Dpi)` | A size in pixels at 96 dpi, at another DPI |
 
 ### A control that is left out, or adapts itself
 
@@ -163,6 +165,18 @@ begin
 end;
 ```
 
+### A control that draws itself, at every DPI
+
+The menus and the title row have the size the window's DPI asks for. A control of your own that draws itself can go by the same two functions, with a theme or without one:
+
+```pascal
+Dpi := ThemeUi_DpiOf(Handle);
+RowHeight := ThemeUi_AtDpi(46, Dpi);          // 46 px at 96 dpi, 58 at 120, 92 at 192
+Canvas.Font.Height := ThemeUi_AtDpi(-13, Dpi);
+```
+
+The DPI is Windows' own for that window, not the form's `PixelsPerInch`: Delphi 7's VCL leaves that as it is when the window goes to another monitor. Windows sends the control `WM_DPICHANGED_AFTERPARENT` (`$02E3`) then: work the sizes out again and repaint.
+
 ## The demo
 
 `ThemeUiDemo.dpr` has the usual controls of the VCL on three pages, a dialog, and a box on the tool bar with all themes, those of its folder `Themes` too (*Deep Ocean*). *Tinted panes* beside it switches the tint of their panes, *Themed message boxes* the theme of the message boxes, at once: *Message...* opens one of `MessageDlg`, *Help > About* one of `Application.MessageBox`. *Window border* takes the line round the windows away, at once too. `ThemeUiDemo.exe "theme=Cool Breeze" tint=0` starts it in one, without the tint; `messages=0` leaves the message boxes to Windows, `border=0` leaves out the border.
@@ -173,7 +187,7 @@ end;
 
 ## Requirements
 
-- **Delphi 7 or RAD Studio.** It is built and looked at with Delphi 7 (with the VCL of [D7 Studio](https://github.com/iznoguuud/d7studio)) and RAD Studio 37.0, Win32 and Win64. Versions between them are not tried.
+- **Delphi 7 or RAD Studio.** It is built and looked at with Delphi 7 (with its own VCL and with that of [D7 Studio](https://github.com/iznoguuud/d7studio)) and RAD Studio 37.0, Win32 and Win64. Versions between them are not tried.
 - **Windows 11** for all of it. The menu bar in the title bar and the captions of the dialogs need it; an older Windows keeps its own title bars. The dark parts drawn by Windows need Windows 10 1903 or newer. It is tried on Windows 11 only.
 
 ## Limits

@@ -241,6 +241,12 @@ procedure ThemeUi_SetMessageDialogs(Value: Boolean);
 // a tinted one, but for one that answers WM_SYSCOLORCHANGE with 1; for the forms shown first from then on
 procedure ThemeUi_Exclude(const Classes: array of TControlClass);
 
+// For what draws itself, with any theme or none:
+// the DPI Windows lays out the window Wnd for: the system's in a program that does not follow each monitor's
+function ThemeUi_DpiOf(Wnd: HWND): Integer;
+// Size, in px at 96 dpi, at Dpi
+function ThemeUi_AtDpi(Size, Dpi: Integer): Integer;
+
 implementation
 
 uses
@@ -952,21 +958,19 @@ begin
   OffsetRect(Window, -Window.Left, -Window.Top);
 end;
 
-// Size, in px at 96 dpi, at Dpi
-function AtDpi(Size, Dpi: Integer): Integer;
+function ThemeUi_AtDpi(Size, Dpi: Integer): Integer;
 begin
   Result := MulDiv(Size, Dpi, 96);
 end;
 
-// the DPI Windows lays out the window Wnd for: the system's in a program that does not follow each monitor's
-function DpiOf(Wnd: HWND): Integer;
+function ThemeUi_DpiOf(Wnd: HWND): Integer;
 begin
   Result := 0;
   if Assigned(WindowDpi) then Result := WindowDpi(Wnd);
   if Result = 0 then Result := Screen.PixelsPerInch;
 end;
 
-// ... and a popup menu opened at P
+// the DPI for a popup menu opened at P
 function DpiAt(const P: TPoint): Integer;
 var
   X, Y: UINT;
@@ -1134,7 +1138,7 @@ procedure TThemePainter.Arrow(DC: HDC; X, Y: Integer; Down: Boolean; Color: TCol
 var
   I, Deep, Start: Integer;
 begin
-  Deep := AtDpi(4, Dpi);
+  Deep := ThemeUi_AtDpi(4, Dpi);
   Start := -(Deep div 2);
   for I := 0 to Deep - 1 do
     if Down then Fill(DC, Rect(X - Deep + 1 + I, Y + Start + I, X + Deep - I, Y + Start + 1 + I), Color)
@@ -1251,7 +1255,7 @@ begin
   if not IsBarItem(Item) then Exit;
   for I := 0 to Item.MenuIndex - 1 do
     if Item.Parent[I].Visible then Exit;
-  Result := AtDpi(Painter.BarLead, Dpi);
+  Result := ThemeUi_AtDpi(Painter.BarLead, Dpi);
 end;
 
 // an item's text and shortcut: a caption's text after a tab is a key the control handles itself
@@ -1298,7 +1302,7 @@ procedure ItemPads(Item: TMenuItem; Dpi: Integer; out Over, Under: Integer);
 var
   I: Integer;
 begin
-  Over := AtDpi(Painter.MenuPad, Dpi);
+  Over := ThemeUi_AtDpi(Painter.MenuPad, Dpi);
   Under := Over;
   if (Item.Parent = nil) or (Painter.MenuPad = 0) then Exit;
   for I := 0 to Item.Parent.Count - 1 do
@@ -1316,7 +1320,7 @@ begin
   if Item.IsLine then
   begin
     W := 16;
-    H := AtDpi(Painter.LineHeight, Dpi);
+    H := ThemeUi_AtDpi(Painter.LineHeight, Dpi);
     Exit;
   end;
   ItemTexts(Item, S, Key);
@@ -1331,16 +1335,16 @@ begin
   end;
   if IsBarItem(Item) then
   begin
-    W := TW + 2 * AtDpi(Painter.BarPadX, Dpi) + LeadOf(Item, Dpi);
-    H := TH + AtDpi(Painter.BarPadY, Dpi) + AtDpi(Painter.BarGap, Dpi);
+    W := TW + 2 * ThemeUi_AtDpi(Painter.BarPadX, Dpi) + LeadOf(Item, Dpi);
+    H := TH + ThemeUi_AtDpi(Painter.BarPadY, Dpi) + ThemeUi_AtDpi(Painter.BarGap, Dpi);
   end
   else
   begin
-    W := AtDpi(Painter.TextX, Dpi) + TW;
-    if KW > 0 then Inc(W, AtDpi(ShortcutGap, Dpi) + KW + AtDpi(Painter.KeyRoom, Dpi))
-    else Inc(W, AtDpi(Painter.ArrowRoom, Dpi));
+    W := ThemeUi_AtDpi(Painter.TextX, Dpi) + TW;
+    if KW > 0 then Inc(W, ThemeUi_AtDpi(ShortcutGap, Dpi) + KW + ThemeUi_AtDpi(Painter.KeyRoom, Dpi))
+    else Inc(W, ThemeUi_AtDpi(Painter.ArrowRoom, Dpi));
     ItemPads(Item, Dpi, Over, Under);
-    H := TH + AtDpi(Painter.ItemPad, Dpi) + Over + Under;
+    H := TH + ThemeUi_AtDpi(Painter.ItemPad, Dpi) + Over + Under;
   end;
   // Windows adds its check column to an owner-drawn item: this at 96 dpi, more at a larger DPI, but less than the
   // metric is there, and for a popup menu at the DPI of its owner. An item is a little too wide then, but its text
@@ -1382,7 +1386,7 @@ begin
   if IsBarItem(Item) then
   begin
     Fill(DC, R, Ground);
-    Dec(R.Bottom, AtDpi(Painter.BarGap, Dpi));
+    Dec(R.Bottom, ThemeUi_AtDpi(Painter.BarGap, Dpi));
     if not Disabled and (State and (ODS_SELECTED or ODS_HOTLIGHT) <> 0) then
       Painter.MenuBarItem(DC, R, State and ODS_SELECTED <> 0);
     Text(DC, S, R, Flags or DT_CENTER, Fore);
@@ -1394,18 +1398,18 @@ begin
   Dec(R.Bottom, Under);
   if Item.IsLine then
   begin
-    Fill(DC, Rect(R.Left + AtDpi(Painter.LineX, Dpi), (R.Top + R.Bottom) div 2, R.Right - AtDpi(Painter.LineRoom, Dpi),
-      (R.Top + R.Bottom) div 2 + 1), Painter.LineColor(Painter.MenuColor));
+    Fill(DC, Rect(R.Left + ThemeUi_AtDpi(Painter.LineX, Dpi), (R.Top + R.Bottom) div 2,
+      R.Right - ThemeUi_AtDpi(Painter.LineRoom, Dpi), (R.Top + R.Bottom) div 2 + 1), Painter.LineColor(Painter.MenuColor));
     Exit;
   end;
-  Gutter := AtDpi(Painter.Gutter, Dpi);
-  TextX := AtDpi(Painter.TextX, Dpi);
-  ArrowRoom := AtDpi(Painter.ArrowRoom, Dpi);
-  Inset := AtDpi(Painter.BoxInset, Dpi);
+  Gutter := ThemeUi_AtDpi(Painter.Gutter, Dpi);
+  TextX := ThemeUi_AtDpi(Painter.TextX, Dpi);
+  ArrowRoom := ThemeUi_AtDpi(Painter.ArrowRoom, Dpi);
+  Inset := ThemeUi_AtDpi(Painter.BoxInset, Dpi);
   if (State and ODS_SELECTED <> 0) and not Disabled then
     Painter.Box(DC, Rect(R.Left + Inset, R.Top, R.Right - Inset, R.Bottom), Painter.BoxStrong, Painter.MenuColor);
-  Inset := AtDpi(Painter.CheckInset, Dpi);
-  CR := Rect(R.Left + Inset, R.Top + AtDpi(2, Dpi), R.Left + Gutter - Inset, R.Bottom - AtDpi(2, Dpi));
+  Inset := ThemeUi_AtDpi(Painter.CheckInset, Dpi);
+  CR := Rect(R.Left + Inset, R.Top + ThemeUi_AtDpi(2, Dpi), R.Left + Gutter - Inset, R.Bottom - ThemeUi_AtDpi(2, Dpi));
   Images := Item.GetImageList;
   HasImage := (Images <> nil) and (Item.ImageIndex >= 0) and (Item.ImageIndex < Images.Count);
   if Checked and (HasImage or Painter.CheckBoxed) then Painter.Box(DC, CR, True, Painter.MenuColor, Disabled);
@@ -1420,11 +1424,11 @@ begin
       R.Top + (R.Bottom - R.Top - Images.Height) div 2, Style);
   end
   else if Checked then
-    Glyph(DC, Checks[Item.RadioItem], AtDpi(Painter.CheckHeight, Dpi), CR, Fore);
+    Glyph(DC, Checks[Item.RadioItem], ThemeUi_AtDpi(Painter.CheckHeight, Dpi), CR, Fore);
   SelectObject(DC, Font);
   Text(DC, S, Rect(R.Left + TextX, R.Top, R.Right - ArrowRoom, R.Bottom), Flags or DT_LEFT, Fore);
   if Key <> '' then
-    Text(DC, Key, Rect(R.Left + TextX, R.Top, R.Right - AtDpi(Painter.KeyRoom, Dpi), R.Bottom),
+    Text(DC, Key, Rect(R.Left + TextX, R.Top, R.Right - ThemeUi_AtDpi(Painter.KeyRoom, Dpi), R.Bottom),
       DT_RIGHT or DT_NOPREFIX, KeyFore);
   // a submenu's arrow, centred in its room (Windows' own is clipped off: HandleMenuMessage)
   if Item.Count > 0 then
@@ -1466,7 +1470,7 @@ function HandleMenuMessage(var Message: TMessage; Form: TCustomForm): Boolean;
     if (Form <> nil) and (Form.Menu <> nil) then
     begin
       Result := Form.Menu.FindItem(ID, fkCommand);
-      Dpi := DpiOf(Form.Handle);     // the menu's WindowHandle is 0 while the VCL gives the window its menu
+      Dpi := ThemeUi_DpiOf(Form.Handle);     // the menu's WindowHandle is 0 while the VCL gives the window its menu
     end
     else
       for I := 0 to PopupList.Count - 1 do
@@ -1509,8 +1513,8 @@ begin
             if IsBarItem(Item) then
             begin
               Inc(R.Left, LeadOf(Item, Dpi));
-              Dec(R.Top, AtDpi(Painter.BarRise, Dpi));
-              Inc(R.Bottom, AtDpi(Painter.BarSink, Dpi));
+              Dec(R.Top, ThemeUi_AtDpi(Painter.BarRise, Dpi));
+              Inc(R.Bottom, ThemeUi_AtDpi(Painter.BarSink, Dpi));
             end;
             B := BeginBuffer(hDC, R);
             Draw(Item, Dpi, B.DC, R, itemState);
@@ -2999,7 +3003,7 @@ var
 begin
   Form := GetParentForm(Control);
   Result := Size;
-  if (Form <> nil) and (TForm(Form).PixelsPerInch > 0) then Result := AtDpi(Size, TForm(Form).PixelsPerInch);
+  if (Form <> nil) and (TForm(Form).PixelsPerInch > 0) then Result := ThemeUi_AtDpi(Size, TForm(Form).PixelsPerInch);
 end;
 
 // On a tool bar the box is as high as the buttons: with each size, as when its list opens, Windows makes it as high as
@@ -4258,8 +4262,8 @@ begin
       if GetSubMenu(Bar, I) = HMENU(Message.WParam) then
       begin
         BarOpen := (Message.Msg = WM_INITMENUPOPUP) and GetMenuItemRect(Form.Handle, Bar, I, BarItem);
-        BarShift := Point(AtDpi(Painter.BarLead, DpiOf(Form.Handle)) * Ord(I = 0),
-          AtDpi(Painter.BarDrop, DpiOf(Form.Handle)));
+        BarShift := Point(ThemeUi_AtDpi(Painter.BarLead, ThemeUi_DpiOf(Form.Handle)) * Ord(I = 0),
+          ThemeUi_AtDpi(Painter.BarDrop, ThemeUi_DpiOf(Form.Handle)));
       end;
   end;
   if (Message.Msg = CM_SHOWINGCHANGED) and Form.Showing and Painter.Dark and (Form.Parent = nil) then
@@ -5211,7 +5215,7 @@ end;
 // Size at the DPI of Form, for its title row; a dialog's caption has one size at every DPI
 function TColorPainter.TitleSize(Form: TCustomForm; Size: Integer): Integer;
 begin
-  if HasCaption(Form) then Result := Size else Result := AtDpi(Size, DpiOf(Form.Handle));
+  if HasCaption(Form) then Result := Size else Result := ThemeUi_AtDpi(Size, ThemeUi_DpiOf(Form.Handle));
 end;
 
 // the title row and, in it, the boxes of the menu bar's items with the room before them, from the window's corner; a
@@ -5406,7 +5410,7 @@ begin
   Room := R.Right - R.Left - 2 * Pad;
   if (Name <> '') and (Room > 2 * Pad) then
   begin
-    SelectObject(B.DC, MenuFont(DpiOf(Form.Handle)));
+    SelectObject(B.DC, MenuFont(ThemeUi_DpiOf(Form.Handle)));
     R.Right := R.Left + Min(TextWidth(B.DC, Name, DT_NOPREFIX), Room) + 2 * Pad;
     Inside := Blend(BarColor, clWhite, ShadeOn(BarColor).Fill / 255);
     RoundBox(B.DC, R, Inside, Hot(BarColor), BarColor);
@@ -5724,11 +5728,11 @@ var
   end;
 
 begin
-  Dpi := DpiOf(Wnd);
-  Radius := AtDpi(MenuRadius, Dpi);
-  Room := AtDpi(ShadowRoom, Dpi);
-  Lower := AtDpi(ShadowDown, Dpi);
-  Blur := AtDpi(ShadowBlur, Dpi);
+  Dpi := ThemeUi_DpiOf(Wnd);
+  Radius := ThemeUi_AtDpi(MenuRadius, Dpi);
+  Room := ThemeUi_AtDpi(ShadowRoom, Dpi);
+  Lower := ThemeUi_AtDpi(ShadowDown, Dpi);
+  Blur := ThemeUi_AtDpi(ShadowBlur, Dpi);
   GetWindowRect(Wnd, R);
   W := R.Right - R.Left;
   H := R.Bottom - R.Top;
@@ -5866,7 +5870,7 @@ var
 var
   I, J, Covered: Integer;
 begin
-  Half := AtDpi(Wide, Dpi);
+  Half := ThemeUi_AtDpi(Wide, Dpi);
   Size := 2 * Half;
   if Size <> ArrowSize then
   begin
@@ -5887,7 +5891,7 @@ begin
   end;
   BitBlt(ArrowDC, 0, 0, Size, Size, DC, X, Y, SRCCOPY);
   GdiFlush;                    // the pixels are there
-  for J := 0 to AtDpi(Deep, Dpi) - 1 do
+  for J := 0 to ThemeUi_AtDpi(Deep, Dpi) - 1 do
     for I := 0 to Half - 1 do
     begin
       Covered := Part(I, J);
