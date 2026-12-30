@@ -1,0 +1,7 @@
+* text=auto
+*.pas text eol=crlf
+*.dpr text eol=crlf
+*.dfm text eol=crlf
+*.dof text eol=crlf
+*.res binary
+*.png binary

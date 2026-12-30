@@ -1,0 +1,190 @@
+# ThemeUi
+
+**The themes of Visual Studio 2026 for Delphi's VCL: one unit, named once in the `.dpr`, with no change to your forms.**
+
+`ThemeUi.pas` draws the menus, tool bars, lists, frames, buttons, tabs, status bars and dialogs of a whole program in one of 14 themes: seven light and six dark ones, and a flat look in Windows' own colours. [Your own](#your-own-themes) take two colours. As long as you choose none, it does nothing at all. It works with Delphi 7 and with RAD Studio (Win32 and Win64), and needs no other unit, component or DLL.
+
+**Extremely optimized, fast and flicker free**: [how](#fast-and-flicker-free).
+
+![The demo in the theme Dark](.screenshots/dark.png)
+
+## Quick start
+
+1. Copy `ThemeUi.pas` into your project.
+2. Name it in the `.dpr`, before the units of your forms, and choose a theme before the first form is made:
+
+```pascal
+program MyProgram;
+
+uses
+  Forms,
+  ThemeUi in 'ThemeUi.pas',
+  MainForm in 'MainForm.pas' {frmMain};
+
+{$R *.res}
+
+begin
+  Application.Initialize;
+  ThemeUi_UseTheme('Moonlight Glow');
+  Application.CreateForm(TfrmMain, frmMain);
+  Application.Run;
+end.
+```
+
+That is all: every form of the program has the theme, and so have the VCL's own forms.
+
+Without a call of `ThemeUi_UseTheme` nothing is hooked, drawn or changed: the program is as without the unit. So a setting that switches the themes off only has to leave out the call.
+
+A theme needs a manifest for Windows' common controls 6 (*Enable runtime themes* in RAD Studio's project options).
+
+## The themes
+
+| Kind | Themes |
+|---|---|
+| A flat look in Windows' own colours, with square corners | System |
+| Light | Light, Cool Breeze, Icy Mint, Sunny Day, Mango Paradise, Silky Pink, Bubblegum |
+| Dark | Dark, Cool Slate, Juicy Plum, Moonlight Glow, Mystical Forest, Spicy Red |
+
+`ThemeUi_GetThemes(ComboBox1.Items)` fills a list with the names, `Painter.Theme` is the one in use (`Painter` is `nil` without one).
+
+![The dark themes: Dark, Cool Slate, Juicy Plum, Moonlight Glow, Mystical Forest, Spicy Red](.screenshots/dark-themes.png)
+
+![The light themes: Light, Cool Breeze, Icy Mint, Sunny Day, Mango Paradise, Silky Pink, Bubblegum and System](.screenshots/light-themes.png)
+
+The colours are those of Visual Studio's theme files. One thing differs by choice: **in the themes with a colour the panes, dialogs and menus have a tint of the window's**, the dark ones half of it, the light ones less, where Visual Studio's are nearly grey and nearly white. The constants `PaneTint`, `LightPaneTint` and `LightMenuTint` in `ThemeUi.pas` set how much.
+
+With `ThemeUi_SetTint(False)`, before the theme is chosen, all of these are white, in the dark themes too, whose window alone is dark then: its title bar, tool bar and status bar. The headers of lists and the tabs are white with them, sliders and read-only fields grey as in *System*. *System* and *Light* stay as they are:
+
+![Lists in the theme Cool Breeze without the tint](.screenshots/white-panes.png)
+
+![The theme Juicy Plum without the tint: white panes in a dark window](.screenshots/white-panes-dark.png)
+
+## Your own themes
+
+A theme is a name and two to four colours. All else is worked out from them, and whether it is a light or a dark theme from its ground.
+
+| Colour | Of what |
+|---|---|
+| `Ground` | The window: its title bar with the menu, the gaps between the panes. It has to be there |
+| `Accent` | What is chosen or has the focus: the default button, check marks, frames. It has to be there |
+| `Pane` | Lists, trees, edit fields, framed panels and dialogs. Without it: made of `Ground` |
+| `Menu` | The menus. Without it: made of `Ground` |
+
+`Pane` and `Menu` have to be dark with a dark ground and light with a light one, as one colour of text is for all.
+
+**As a file**, so that the users of your program can add some too: `Deep Ocean.ini` is the theme *Deep Ocean*.
+
+```ini
+; a remark
+Ground=#06363F
+Accent=#5FD3C6
+```
+
+Load the files of a folder before you choose the theme. A file with a mistake is left out, and the result says why:
+
+```pascal
+Problems := ThemeUi_AddThemes(ExtractFilePath(ParamStr(0)) + 'Themes');
+if not ThemeUi_UseTheme(ChosenName) then ThemeUi_UseTheme('Dark');   // its file can be gone
+```
+
+**In code**, with Delphi's colours (`$BBGGRR`):
+
+```pascal
+ThemeUi_AddTheme('Deep Ocean', $3F3606, $C6D35F);
+ThemeUi_UseTheme('Deep Ocean');
+```
+
+One with the name of a theme there is takes that one's place; *System* stays as it is.
+
+## What it does
+
+- **Window**: a form with a menu has the menu bar in its title bar, as Visual Studio has, with the program's icon and the name of the document. A dialog has its caption in large letters on its own ground.
+- **Message boxes**: those of `MessageDlg`, `ShowMessage` and `TTaskDialog`, in Windows' own layout with the theme's panels, texts and buttons, and those of `MessageBox` and `Application.MessageBox`, which look the same.
+- **Menus**: every main and popup menu, with images, shortcuts, check marks, rounded corners and a soft shadow.
+- **Tool bars, status bars, tabs, push buttons and group boxes** in the theme's shapes and colours, `TBitBtn` and `TSpeedButton` too.
+- **Panels and bevels**: the same rounded frame in the place of the raised and sunken edges.
+- **Lists, trees, grids, memos and framed panels**: a rounded frame that shows the focus, and the theme's selected row.
+- **Edit fields, combo boxes and date fields** with the same frame, and a combo box's open list with the same rows.
+- **Check boxes, radio buttons, sliders and progress bars** in the theme's accent colour, not in the one Windows has; the marks of check lists and list views too.
+- **Scroll bars**, those of a combo box's list too, **spin buttons, the header of a list view and what is selected** in the theme's colours.
+
+![A dialog in the theme Juicy Plum](.screenshots/dialog.png)
+
+![Message boxes in the themes Juicy Plum and Cool Breeze](.screenshots/message-boxes.png)
+
+In the dark themes also:
+
+- **Windows' system colours are dark ones for your program**: `clWindow`, `clWindowText`, `clBtnFace` and the like need no change, neither in your forms nor in components that draw with them.
+- **Images** of the forms' image lists have their lightness turned round, so that icons made for a light ground can be seen. One with a light outline is for a dark ground already and stays.
+
+![Lists in the theme Moonlight Glow](.screenshots/moonlight-glow.png)
+
+## Fast and flicker free
+
+- **Drawn in one piece**: what the unit draws is made in a bitmap first and copied to the window when it is ready, so no half-drawn control is seen.
+- **Only what changes is painted**: while a window is sized, the controls of a tab page that keep their size are not painted again.
+- **Nothing is made twice**: bitmaps, brushes, fonts, rounded corners and the turned icons are kept and used again.
+- **No white flash**: a dark window becomes visible when all of it is painted.
+
+## Functions
+
+| Function | What it does |
+|---|---|
+| `ThemeUi_UseTheme(Name)` | Chooses the theme, before the first form is made. `False`: there is none of that name. It cannot be changed while the program runs: start the program again, as the demo does |
+| `ThemeUi_GetThemes(Names)` | The names of all themes, those added too |
+| `ThemeUi_AddTheme(Name, Ground, Accent, Pane, Menu)` | Adds a [theme of your own](#your-own-themes); `Pane` and `Menu` can be left out |
+| `ThemeUi_AddThemes(Folder)` | Adds those of the files `*.ini` in a folder, and tells what is wrong with the ones left out |
+| `ThemeUi_SetTint(Value)` | `False`: the panes, dialogs and menus are white, without a tint of the window's colour, in a dark theme too; before `ThemeUi_UseTheme`. `ThemeUi_CanTint(Name)` tells whether that changes a theme |
+| `ThemeUi_IsDark(Name)` | Whether a theme is a dark one, also while another is in use |
+| `ThemeUi_SetMessageDialogs(Value)` | `False`: the message boxes opened from then on are Windows' own, without the theme, as they always are in *System* |
+| `ThemeUi_SetCaptions(Value)` | `False`: dialogs keep Windows' title bar instead of the large caption |
+| `ThemeUi_SetBorder(Value)` | `False`: in the themes with colours windows, dialogs and message boxes have no line round them. Without this call they have the one Windows 11 draws, in Windows' colours for an active window and one that is not. For the windows there already too |
+| `ThemeUi_ExcludeDark([Classes])` | Controls of these classes, and those in them, are left out of a dark theme |
+
+### A control that is left out, or adapts itself
+
+A rich edit, a code editor or a chart can have colours of its own that do not fit. Name its class in the `.dpr`:
+
+```pascal
+ThemeUi_ExcludeDark([TRichEdit, TMyEditor]);
+```
+
+Before such a control is shown first it gets the message `WM_SYSCOLORCHANGE`, with the dark system colours already in force:
+
+- It does nothing: it keeps Windows' light colours.
+- It takes the new colours and answers with `1`: it is treated as any other control from then on.
+
+```pascal
+procedure TMyEditor.WMSysColorChange(var Message: TMessage);
+begin
+  inherited;
+  ApplyColors;           // asks for clWindow, clWindowText ... again
+  Message.Result := 1;
+end;
+```
+
+## The demo
+
+`ThemeUiDemo.dpr` has the usual controls of the VCL on three pages, a dialog, and a box on the tool bar with all themes, those of its folder `Themes` too (*Deep Ocean*). *Tinted panes* beside it switches the tint of their panes, *Themed message boxes* the theme of the message boxes, at once: *Message...* opens one of `MessageDlg`, *Help > About* one of `Application.MessageBox`. *Window border* takes the line round the windows away, at once too. `ThemeUiDemo.exe "theme=Cool Breeze" tint=0` starts it in one, without the tint; `messages=0` leaves the message boxes to Windows, `border=0` leaves out the border.
+
+## Who is using it
+
+- [LfsUI](https://lfsui.io): LfsUI Studio, LfsUI Runner and LfsUI Player, for making and running in-game screens and scripts for the racing simulator Live for Speed.
+
+## Requirements
+
+- **Delphi 7 or RAD Studio.** It is built and looked at with Delphi 7 (with the VCL of [D7 Studio](https://github.com/iznoguuud/d7studio)) and RAD Studio 37.0, Win32 and Win64. Versions between them are not tried.
+- **Windows 11** for all of it. The menu bar in the title bar and the captions of the dialogs need it; an older Windows keeps its own title bars. The dark parts drawn by Windows need Windows 10 1903 or newer. It is tried on Windows 11 only.
+
+## Limits
+
+- Controls made after a form was shown first do not get the theme.
+- These stay as Windows draws them, light in the dark themes too: the message boxes of a DLL or of another thread, those of `MessageBox` with a help button or an icon of the program's own, the calendar a date field opens, a form's own scroll bars, and the selected text in an edit field.
+- The dark styles of Windows' controls have no documentation, so a later Windows can change them.
+- RAD Studio's VCL styles are not used, and not meant to be used with it.
+
+## License
+
+[MIT](LICENSE.txt). The images of the demo are made from JetBrains' IntelliJ Platform icons, under the Apache License 2.0: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+ThemeUi is not made or endorsed by Microsoft. Visual Studio and Windows are trademarks of Microsoft.
