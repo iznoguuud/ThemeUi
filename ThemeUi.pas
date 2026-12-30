@@ -612,14 +612,9 @@ type
   TKnownImages = class(TComponent)
   private
     FFor, FDisabled: TCustomImageList;   // a tool bar's images and those it has for disabled buttons
-    FTurned: TList;                      // those whose lightness was turned round
     procedure Pair(List, Disabled: TCustomImageList);
-    function Turn(List: TCustomImageList): Boolean;   // False: it was turned already
   protected
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
-  public
-    constructor Create(AOwner: TComponent); override;
-    destructor Destroy; override;
   end;
 
   TMenuItemAccess = class(TMenuItem);
@@ -1530,19 +1525,6 @@ end;
 
 { TKnownImages }
 
-constructor TKnownImages.Create(AOwner: TComponent);
-begin
-  inherited Create(AOwner);
-  FTurned := TList.Create;
-end;
-
-destructor TKnownImages.Destroy;
-begin
-  FTurned.Free;
-  FTurned := nil;
-  inherited Destroy;
-end;
-
 procedure TKnownImages.Pair(List, Disabled: TCustomImageList);
 begin
   if List = nil then Exit;
@@ -1552,19 +1534,10 @@ begin
   Disabled.FreeNotification(Self);
 end;
 
-function TKnownImages.Turn(List: TCustomImageList): Boolean;
-begin
-  Result := FTurned.IndexOf(List) < 0;
-  if not Result then Exit;
-  FTurned.Add(List);
-  List.FreeNotification(Self);
-end;
-
 procedure TKnownImages.Notification(AComponent: TComponent; Operation: TOperation);
 begin
   inherited Notification(AComponent, Operation);
   if Operation <> opRemove then Exit;
-  if FTurned <> nil then FTurned.Remove(AComponent);
   if (AComponent <> FFor) and (AComponent <> FDisabled) then Exit;
   FFor := nil;
   FDisabled := nil;
@@ -4135,6 +4108,50 @@ begin
   if Result = nil then Result := TDarkImages.Create(List);
 end;
 
+type
+  // The images of its owner, turned round in the list itself. D7 Studio's VCL makes a list again for each DPI, from the
+  // images it had as it was scaled first. A form shown first at another DPI was scaled before its images were turned:
+  // those are the program's own then, and are turned each time
+  TTurnedImages = class(TComponent)
+  private
+    FLink: TChangeLink;
+    FHandle: HIMAGELIST;       // the list as it was turned last
+    procedure Changed(Sender: TObject);
+  public
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
+  end;
+
+constructor TTurnedImages.Create(AOwner: TComponent);
+var
+  Scaled: Boolean;
+begin
+  inherited Create(AOwner);
+  TurnImages(TCustomImageList(AOwner));
+  Scaled := {$IF Declared(IsImageListDpiScaled)} IsImageListDpiScaled(TCustomImageList(AOwner)) {$ELSE} False {$IFEND};
+  if not Scaled then Exit;
+  FHandle := TCustomImageList(AOwner).Handle;
+  FLink := TChangeLink.Create;
+  FLink.OnChange := Changed;
+  TCustomImageList(AOwner).RegisterChanges(FLink);
+end;
+
+destructor TTurnedImages.Destroy;
+begin
+  FLink.Free;
+  inherited Destroy;
+end;
+
+procedure TTurnedImages.Changed(Sender: TObject);
+var
+  List: TCustomImageList;
+begin
+  List := TCustomImageList(Owner);
+  if not List.HandleAllocated or (List.Handle = FHandle) then Exit;
+  FHandle := List.Handle;
+  TurnImages(List);
+end;
+
 // what Owner owns, and what that owns: a frame has its controls, a control can have others in it
 // Windows asks for the sizes of Menu's items again
 procedure Remeasure(Menu: TMenu);
@@ -4173,7 +4190,7 @@ begin
       PlaceControls(TToolBar(C));
     end;
     if Painter.Dark and (C is TCustomImageList) and (TCustomImageList(C).Count > 0) and
-      KnownImages.Turn(TCustomImageList(C)) then TurnImages(TCustomImageList(C));
+      (PartOf(C, TTurnedImages) = nil) then TTurnedImages.Create(C);
   end;
 end;
 
