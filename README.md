@@ -132,6 +132,7 @@ In the dark themes also:
 |---|---|
 | `ThemeUi_UseTheme(Name)` | Chooses the theme, before the first form is made. `False`: there is none of that name. It cannot be changed while the program runs: start the program again, as the demo does |
 | `ThemeUi_GetThemes(Names)` | The names of all themes, those added too |
+| `ThemeUi_FillMenu(Item)` | Makes [a submenu of all themes and three settings](#a-menu-of-the-themes) under a menu item |
 | `ThemeUi_AddTheme(Name, Ground, Accent, Pane, Menu)` | Adds a [theme of your own](#your-own-themes); `Pane` and `Menu` can be left out |
 | `ThemeUi_AddThemes(Folder)` | Adds those of the files `*.ini` in a folder, and tells what is wrong with the ones left out |
 | `ThemeUi_SetTint(Value)` | `False`: the panes, dialogs and menus are white, without a tint of the window's colour, in a dark theme too; before `ThemeUi_UseTheme`. `ThemeUi_CanTint(Name)` tells whether that changes a theme |
@@ -142,6 +143,33 @@ In the dark themes also:
 | `ThemeUi_Exclude([Classes])` | Controls of these classes, and those in them, keep Windows' own colours in a dark or a tinted theme |
 | `ThemeUi_DpiOf(Wnd)` | The DPI Windows lays out a window for: [a control that draws itself](#a-control-that-draws-itself-at-every-dpi) goes by it. Needs no theme |
 | `ThemeUi_AtDpi(Size, Dpi)` | A size in pixels at 96 dpi, at another DPI |
+
+### A menu of the themes
+
+`ThemeUi_FillMenu` fills a menu item with all themes, each with its colours and the one in use checked, as Visual Studio has it. Under a line are the settings *Tinted panes*, *Themed message boxes* and *Window border*. Call it once, after the themes are added:
+
+```pascal
+procedure TfrmMain.FormCreate(Sender: TObject);
+begin
+  ThemeUi_FillMenu(miThemes);
+end;
+
+procedure TfrmMain.miThemesClick(Sender: TObject);   // OnClick of miThemes
+var
+  Item: TMenuItem;
+begin
+  Item := TMenuItem(Sender);
+  case TThemeChoice(Item.Tag) of                    // SaveTheme, SaveSetting and Restart are yours
+    tcTheme: SaveTheme(StripHotkey(Item.Caption));
+    tcTint: SaveSetting('Tint', Item.Checked);
+    tcMessages: SaveSetting('Messages', Item.Checked);
+    tcBorder: SaveSetting('Border', Item.Checked);
+  end;
+  if TThemeChoice(Item.Tag) in [tcTheme, tcTint] then Restart;
+end;
+```
+
+The items take over the `OnClick` of `miThemes`: `Sender` is the chosen one. A setting is changed already then, the message boxes and the border at once; the tint, as a theme, needs a new start of the program. In *System*, which has neither themed message boxes nor a border of its own, these two are disabled. Items `miThemes` has already stay under the themes. The colours are drawn while a theme is in use.
 
 ### A control that is left out, or adapts itself
 
@@ -179,7 +207,7 @@ The DPI is Windows' own for that window, not the form's `PixelsPerInch`: Delphi 
 
 ## The demo
 
-`ThemeUiDemo.dpr` has the usual controls of the VCL on three pages, a dialog, and a box on the tool bar with all themes, those of its folder `Themes` too (*Deep Ocean*). *Tinted panes* beside it switches the tint of their panes, *Themed message boxes* the theme of the message boxes, at once: *Message...* opens one of `MessageDlg`, *Help > About* one of `Application.MessageBox`. *Window border* takes the line round the windows away, at once too. `ThemeUiDemo.exe "theme=Cool Breeze" tint=0` starts it in one, without the tint; `messages=0` leaves the message boxes to Windows, `border=0` leaves out the border.
+`ThemeUiDemo.dpr` has the usual controls of the VCL on three pages, a dialog, and a box on the tool bar with all themes, those of its folder `Themes` too (*Deep Ocean*); *View > Themes* has them too, with the three settings of the tool bar. *Tinted panes* on the tool bar switches the tint of their panes, *Themed message boxes* the theme of the message boxes, at once: *Message...* opens one of `MessageDlg`, *Help > About* one of `Application.MessageBox`. *Window border* takes the line round the windows away, at once too. `ThemeUiDemo.exe "theme=Cool Breeze" tint=0` starts it in one, without the tint; `messages=0` leaves the message boxes to Windows, `border=0` leaves out the border.
 
 ## Who is using it
 

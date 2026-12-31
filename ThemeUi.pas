@@ -91,7 +91,7 @@ unit ThemeUi;
 interface
 
 uses
-  Windows, Messages, Classes, Graphics, Controls, Forms, StdCtrls, ComCtrls;
+  Windows, Messages, Classes, Graphics, Controls, Forms, Menus, StdCtrls, ComCtrls;
 
 type
   // The colours, sizes and shapes the hooks draw with, here those of System
@@ -199,6 +199,17 @@ var
 // The names of all themes: System, the light ones, the dark ones, then those added
 procedure ThemeUi_GetThemes(Names: TStrings);
 
+type
+  // What an item of ThemeUi_FillMenu's is for: its Tag
+  TThemeChoice = (tcTheme, tcTint, tcMessages, tcBorder);
+
+// All themes as a submenu of Item, each with its colours, the one in use checked: Light, Dark, the others by their
+// names, System; under a line the settings of ThemeUi_SetTint, ThemeUi_SetMessageDialogs and ThemeUi_SetBorder; all of
+// it over the items Item has already. Call it once, after the themes are added. Item's OnClick becomes that of the new
+// items: it gets the chosen one as Sender, its Tag is a TThemeChoice. A theme's name is StripHotkey(Caption). A setting
+// is changed before that, Checked is its new value: the tint has an effect once a theme is chosen again
+procedure ThemeUi_FillMenu(Item: TMenuItem);
+
 // A theme of your own, before it is chosen; it takes the place of one of that name. Ground is the window's, which makes
 // it a light theme or a dark one, Accent the colour of what is chosen or has the focus. Pane, of the lists, the edit
 // fields and the framed panels, and Menu are made of Ground when they are left out. An exception tells what is wrong
@@ -250,7 +261,7 @@ function ThemeUi_AtDpi(Size, Dpi: Integer): Integer;
 implementation
 
 uses
-  Types, {$IFDEF UNICODE} UITypes, {$ENDIF} SysUtils, Math, Menus, ImgList, Grids, CheckLst, ToolWin, CommCtrl,
+  Types, {$IFDEF UNICODE} UITypes, {$ENDIF} SysUtils, Math, ImgList, Grids, CheckLst, ToolWin, CommCtrl,
   ExtCtrls, Buttons, Themes, UxTheme, ShellAPI, Consts;
 
 const
@@ -258,6 +269,7 @@ const
   DWMWA_CLOAK = 13;           // the window is shown, but not to be seen
   NoAccel = $0100;            // ODS_NOACCEL: a menu item's letter is not underlined
   ShortcutGap = 32;           // between the text and the shortcut
+  SwatchSize = 14;            // of a theme's colours in a menu
   GridHeader = 20;            // the height of a grid's first row
   MarkLeft = 4;               // before a check list's check boxes: clear of the bar of the selected row
   CheckGap = 2;               // between two of them
@@ -617,6 +629,20 @@ type
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
   end;
 
+  TChangeSetting = procedure(Value: Boolean);
+
+  // an item of ThemeUi_FillMenu's: a theme, with its colours in the place of an image, or a setting
+  TThemeItem = class(TMenuItem)
+  private
+    FGround, FAccent: TColor;            // clNone: a theme without colours of its own, or none
+    FValue: PBoolean;                    // the setting, nil for a theme ...
+    FChange: TChangeSetting;             // ... and what changes it
+    procedure DrawSwatch(DC: HDC; const R: TRect);
+  public
+    procedure Click; override;
+    procedure InitiateAction; override;
+  end;
+
   TMenuItemAccess = class(TMenuItem);
   TControlAccess = class(TControl);
   TWinControlAccess = class(TWinControl);
@@ -759,6 +785,7 @@ end;
 
 function CaptionFlags(Control: TWinControl): Cardinal; forward;
 function FocusShown(Control: TWinControl): Boolean; forward;
+function HasColor(Ground: TColor): Boolean; forward;
 function PixelDC(W, H: Integer; out Bits: PPixels): HDC; forward;
 procedure FreeWithBitmap(DC: HDC); forward;
 procedure RoundBox(DC: HDC; const R: TRect; Inside, Edge, Outside: TColor); forward;
@@ -1348,11 +1375,45 @@ begin
   else Dec(W, GetSystemMetrics(SM_CXMENUCHECK) - 1);
 end;
 
+{ TThemeItem }
+
+procedure TThemeItem.Click;
+begin
+  if Enabled and (FValue <> nil) then
+  begin
+    FChange(not FValue^);
+    Checked := FValue^;
+  end;
+  inherited Click;
+end;
+
+// the menu opens: the program can have changed the setting itself
+procedure TThemeItem.InitiateAction;
+begin
+  inherited InitiateAction;
+  if FValue <> nil then Checked := FValue^;
+end;
+
+// the window's ground in the accent colour, as Visual Studio has it; one with a colour has a small box in the corner
+// that tells whether it is a light or a dark theme
+procedure TThemeItem.DrawSwatch(DC: HDC; const R: TRect);
+const
+  Insides: array[Boolean] of TColor = (clWhite, $1E1E1E);        // by IsDark
+  Edges: array[Boolean] of TColor = (clBlack, $DCDCDC);
+var
+  Dark: Boolean;
+begin
+  FillBox(DC, R, FGround, FAccent);
+  if not HasColor(FGround) then Exit;
+  Dark := IsDark(FGround);
+  FillBox(DC, Rect((R.Left + R.Right) div 2, (R.Top + R.Bottom) div 2, R.Right, R.Bottom), Insides[Dark], Edges[Dark]);
+end;
+
 procedure Draw(Item: TMenuItem; Dpi: Integer; DC: HDC; R: TRect; State: UINT);
 const
   Checks: array[Boolean] of Word = ($E73E, $E915);   // the check mark, the radio bullet
 var
-  Disabled, Checked, HasImage: Boolean;
+  Disabled, Checked, HasImage, HasSwatch: Boolean;
   Ground, Fore, KeyFore: TColor;
   Flags: Cardinal;
   CR: TRect;
@@ -1361,7 +1422,7 @@ var
   List: HIMAGELIST;
   Style: UINT;
   Font: HFONT;
-  Over, Under, Gutter, TextX, ArrowRoom, Inset: Integer;
+  Over, Under, Gutter, TextX, ArrowRoom, Inset, Size: Integer;
 begin
   Disabled := State and (ODS_DISABLED or ODS_GRAYED) <> 0;
   Checked := State and ODS_CHECKED <> 0;
@@ -1407,8 +1468,16 @@ begin
   CR := Rect(R.Left + Inset, R.Top + ThemeUi_AtDpi(2, Dpi), R.Left + Gutter - Inset, R.Bottom - ThemeUi_AtDpi(2, Dpi));
   Images := Item.GetImageList;
   HasImage := (Images <> nil) and (Item.ImageIndex >= 0) and (Item.ImageIndex < Images.Count);
-  if Checked and (HasImage or Painter.CheckBoxed) then Painter.Box(DC, CR, True, Painter.MenuColor, Disabled);
-  if HasImage then
+  HasSwatch := (Item is TThemeItem) and (TThemeItem(Item).FGround <> clNone);
+  if Checked and (HasSwatch or HasImage or Painter.CheckBoxed) then
+    Painter.Box(DC, CR, True, Painter.MenuColor, Disabled);
+  if HasSwatch then
+  begin
+    Size := ThemeUi_AtDpi(SwatchSize, Dpi);
+    TThemeItem(Item).DrawSwatch(DC, Bounds(R.Left + (Gutter - Size) div 2, R.Top + (R.Bottom - R.Top - Size) div 2,
+      Size, Size));
+  end
+  else if HasImage then
   begin
     List := Images.Handle;
     Style := ILD_TRANSPARENT;
@@ -4729,6 +4798,68 @@ begin
   Names.EndUpdate;
 end;
 
+procedure ThemeUi_FillMenu(Item: TMenuItem);
+const
+  First: array[0..1] of string = ('Light', 'Dark');
+var
+  Place: Integer;
+
+  function Add(const Caption: string; Choice: TThemeChoice = tcTheme): TThemeItem;
+  begin
+    Result := TThemeItem.Create(Item);
+    Result.Caption := Caption;
+    Result.Tag := Ord(Choice);
+    Result.OnClick := Item.OnClick;
+    Result.FGround := clNone;
+    Item.Insert(Place, Result);
+    Inc(Place);
+  end;
+
+  procedure AddSetting(const Caption: string; Choice: TThemeChoice; var Value: Boolean; Change: TChangeSetting;
+    Enabled: Boolean = True);
+  var
+    New: TThemeItem;
+  begin
+    New := Add(Caption, Choice);
+    New.FValue := @Value;
+    New.FChange := Change;
+    New.Checked := Value;
+    New.Enabled := Enabled;
+  end;
+
+var
+  Names: TStringList;
+  I, P: Integer;
+  HasColors: Boolean;
+begin
+  Place := 0;
+  Names := TStringList.Create;
+  try
+    ThemeUi_GetThemes(Names);
+    Names.Delete(Names.IndexOf(SystemName));
+    Names.Sort;
+    for I := 0 to High(First) do Names.Move(Names.IndexOf(First[I]), I);
+    Names.Add(SystemName);
+    for I := 0 to Names.Count - 1 do
+      with Add(StringReplace(Names[I], cHotkeyPrefix, cHotkeyPrefix + cHotkeyPrefix, [rfReplaceAll])) do
+      begin
+        RadioItem := True;
+        Checked := (Painter <> nil) and SameText(Painter.Theme, Names[I]);
+        P := PaletteOf(Names[I]);
+        if P < 0 then Continue;
+        FGround := Palettes[P].Ground;
+        FAccent := Palettes[P].Accent;
+      end;
+  finally
+    Names.Free;
+  end;
+  Add(cLineCaption);
+  HasColors := (Painter <> nil) and Painter.OwnControls;     // System leaves the boxes and the border as they are
+  AddSetting('Tinted panes', tcTint, PanesTinted, ThemeUi_SetTint);
+  AddSetting('Themed message boxes', tcMessages, ThemedTasks, ThemeUi_SetMessageDialogs, HasColors);
+  AddSetting('Window border', tcBorder, WindowBorder, ThemeUi_SetBorder, HasColors);
+  Item.OnClick := nil;         // the VCL calls it at each opening of the submenu too
+end;
 // Theme among the Palettes; without a Pane or a Menu with those made of its Ground
 procedure AddPalette(Theme: TPalette);
 const

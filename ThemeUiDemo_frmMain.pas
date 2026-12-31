@@ -148,8 +148,11 @@ type
     ImageList1: TImageList;
     ImageListDisabled: TImageList;
     OpenDialog1: TOpenDialog;
+    N6: TMenuItem;
+    miThemes: TMenuItem;
     procedure FormCreate(Sender: TObject);
     procedure cbThemeChange(Sender: TObject);
+    procedure miThemesClick(Sender: TObject);
     procedure chkMessagesClick(Sender: TObject);
     procedure chkBorderClick(Sender: TObject);
     procedure btnDialogClick(Sender: TObject);
@@ -220,6 +223,7 @@ var
   Node: TTreeNode;
   I, J: Integer;
 begin
+  ThemeUi_FillMenu(miThemes);
   ThemeUi_GetThemes(cbTheme.Items);
   cbTheme.ItemIndex := cbTheme.Items.IndexOf(Painter.Theme);
   chkTint.OnClick := nil;       // it is set, not clicked
@@ -273,6 +277,24 @@ begin
     Values[chkTint.Checked] + ' ' + MessagesParam + Values[chkMessages.Checked] + ' ' +
     BorderParam + Values[chkBorder.Checked]), nil, SW_SHOWNORMAL);
   Close;
+end;
+
+// of the items ThemeUi_FillMenu made; a check box that changes does the rest
+procedure TfrmMain.miThemesClick(Sender: TObject);
+var
+  Item: TMenuItem;
+begin
+  Item := TMenuItem(Sender);
+  case TThemeChoice(Item.Tag) of
+    tcTheme:
+      begin
+        cbTheme.ItemIndex := cbTheme.Items.IndexOf(StripHotkey(Item.Caption));
+        cbThemeChange(Sender);
+      end;
+    tcTint: chkTint.Checked := Item.Checked;
+    tcMessages: chkMessages.Checked := Item.Checked;
+    tcBorder: chkBorder.Checked := Item.Checked;
+  end;
 end;
 
 procedure TfrmMain.chkMessagesClick(Sender: TObject);
