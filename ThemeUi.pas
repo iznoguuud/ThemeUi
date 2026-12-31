@@ -208,10 +208,11 @@ type
   TApplyThemeEvent = procedure(const Theme: string; Options: TThemeOptions; RequiresRestart: Boolean) of object;
 
 // All themes as a submenu of Item, each with its colours, the one in use checked: Light, Dark, the others by their
-// names, System; under a line the TThemeOptions; all of it over the items Item has already. Call it once, after the
-// themes are added. OnApplyTheme comes with each choice but that of the theme in use. A theme and the tint require a
-// restart, which is left to the event
-procedure ThemeUi_FillMenu(Item: TMenuItem; OnApplyTheme: TApplyThemeEvent);
+// names, System; under a line those of the TThemeOptions that are among Settings; all of it over the items Item has
+// already. Call it once, after the themes are added. OnApplyTheme comes with each choice but that of the theme in use.
+// A theme and the tint require a restart, which is left to the event
+procedure ThemeUi_FillMenu(Item: TMenuItem; OnApplyTheme: TApplyThemeEvent;
+  Settings: TThemeOptions = [toTinted, toMessageDialogs, toBorder]);
 
 // A theme of your own, before it is chosen; it takes the place of one of that name. Ground is the window's, which makes
 // it a light theme or a dark one, Accent the colour of what is chosen or has the focus. Pane, of the lists, the edit
@@ -4837,7 +4838,7 @@ begin
   Names.EndUpdate;
 end;
 
-procedure ThemeUi_FillMenu(Item: TMenuItem; OnApplyTheme: TApplyThemeEvent);
+procedure ThemeUi_FillMenu(Item: TMenuItem; OnApplyTheme: TApplyThemeEvent; Settings: TThemeOptions);
 const
   First: array[0..1] of string = ('Light', 'Dark');
 var
@@ -4886,14 +4887,15 @@ begin
   finally
     Names.Free;
   end;
-  Insert(NewLine);
+  if Settings <> [] then Insert(NewLine);
   for Option := Low(Option) to High(Option) do
-    with Add(Captions[Option]) do
-    begin
-      FOption := Option;
-      // System leaves the message boxes and the border as they are
-      Enabled := (Option = toTinted) or (Painter <> nil) and Painter.OwnControls;
-    end;
+    if Option in Settings then
+      with Add(Captions[Option]) do
+      begin
+        FOption := Option;
+        // System leaves the message boxes and the border as they are
+        Enabled := (Option = toTinted) or (Painter <> nil) and Painter.OwnControls;
+      end;
 end;
 
 // Theme among the Palettes; without a Pane or a Menu with those made of its Ground

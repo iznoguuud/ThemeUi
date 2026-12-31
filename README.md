@@ -134,7 +134,7 @@ In the dark themes also:
 | `ThemeUi_SetTheme(Name, Options, Ask)` | Another theme in a running program, with the settings that are on, of `[toTinted, toMessageDialogs, toBorder]`: [asks the user, then starts the program again](#another-theme-in-a-running-program). `Ask` can be left out; `False`: without the question |
 | `ThemeUi_Param(Name)` | The value of `Name=<value>` on the program's command line, an empty text without it |
 | `ThemeUi_GetThemes(Names)` | The names of all themes, those added too |
-| `ThemeUi_FillMenu(Item, OnApplyTheme)` | Makes [a submenu of all themes and three settings](#a-menu-of-the-themes) under a menu item; `OnApplyTheme(Theme, Options, RequiresRestart)` gets what was chosen |
+| `ThemeUi_FillMenu(Item, OnApplyTheme, Settings)` | Makes [a submenu of all themes and three settings](#a-menu-of-the-themes) under a menu item; `OnApplyTheme(Theme, Options, RequiresRestart)` gets what was chosen. `Settings` can be left out: only those named are shown, as `[toTinted, toBorder]`, none with `[]` |
 | `ThemeUi_AddTheme(Name, Ground, Accent, Pane, Menu)` | Adds a [theme of your own](#your-own-themes); `Pane` and `Menu` can be left out |
 | `ThemeUi_AddThemes(Folder)` | Adds those of the files `*.ini` in a folder, and tells what is wrong with the ones left out |
 | `ThemeUi_SetTint(Value)` | `False`: the panes, dialogs and menus are white, without a tint of the window's colour, in a dark theme too; before `ThemeUi_UseTheme`. `ThemeUi_CanTint(Name)` tells whether that changes a theme |
