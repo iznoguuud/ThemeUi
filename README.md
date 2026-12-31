@@ -187,7 +187,7 @@ begin
 end;
 ```
 
-The method gets the theme and all settings as they are with the choice. `RequiresRestart` is `True` for a theme and for the tint; the message boxes and the border have changed already. The theme in use does not call it. In *System*, which has neither themed message boxes nor a border of its own, these two are disabled. Items `miThemes` has already stay under the themes. The colours are drawn while a theme is in use.
+The method gets the theme and all settings as they are with the choice. `RequiresRestart` is `True` for a theme and for the tint; the message boxes and the border have changed already. The theme in use calls it too, without a restart, so that one saved for the next start can be taken back. In *System*, which has neither themed message boxes nor a border of its own, these two are disabled. Items `miThemes` has already stay under the themes. The colours are drawn while a theme is in use.
 
 ### A control that is left out, or adapts itself
 

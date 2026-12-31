@@ -209,8 +209,8 @@ type
 
 // All themes as a submenu of Item, each with its colours, the one in use checked: Light, Dark, the others by their
 // names, System; under a line those of the TThemeOptions that are among Settings; all of it over the items Item has
-// already. Call it once, after the themes are added. OnApplyTheme comes with each choice but that of the theme in use.
-// A theme and the tint require a restart, which is left to the event
+// already. Call it once, after the themes are added. OnApplyTheme comes with each choice. Another theme and the tint
+// require a restart, which is left to the event; the theme in use does not: one kept for the next start is taken back
 procedure ThemeUi_FillMenu(Item: TMenuItem; OnApplyTheme: TApplyThemeEvent;
   Settings: TThemeOptions = [toTinted, toMessageDialogs, toBorder]);
 
@@ -1413,7 +1413,7 @@ var
   Options: TThemeOptions;
 begin
   inherited Click;
-  if not Enabled or (FTheme <> '') and InUse then Exit;
+  if not Enabled then Exit;
   Theme := FTheme;
   Options := OptionsInUse;
   if Theme = '' then
@@ -1425,8 +1425,10 @@ begin
       toBorder: ThemeUi_SetBorder(FOption in Options);
     end;
   end;
-  if Assigned(FOnApply) then FOnApply(Theme, Options, (FTheme <> '') or (FOption = toTinted));
+  if not Assigned(FOnApply) then Exit;
+  if FTheme <> '' then FOnApply(Theme, Options, not InUse) else FOnApply(Theme, Options, FOption = toTinted);
 end;
+
 // the menu opens: the program can have changed a setting itself
 procedure TThemeItem.InitiateAction;
 begin
