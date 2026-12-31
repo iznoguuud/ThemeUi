@@ -130,9 +130,11 @@ In the dark themes also:
 
 | Function | What it does |
 |---|---|
-| `ThemeUi_UseTheme(Name)` | Chooses the theme, before the first form is made. `False`: there is none of that name. It cannot be changed while the program runs: start the program again, as the demo does |
+| `ThemeUi_UseTheme(Name)` | Chooses the theme, before the first form is made. `False`: there is none of that name. In a running program `ThemeUi_SetTheme` changes it |
+| `ThemeUi_SetTheme(Name, Options, Ask)` | Another theme in a running program, with the settings that are on, of `[toTinted, toMessageDialogs, toBorder]`: [asks the user, then starts the program again](#another-theme-in-a-running-program). `Ask` can be left out; `False`: without the question |
+| `ThemeUi_Param(Name)` | The value of `Name=<value>` on the program's command line, an empty text without it |
 | `ThemeUi_GetThemes(Names)` | The names of all themes, those added too |
-| `ThemeUi_FillMenu(Item)` | Makes [a submenu of all themes and three settings](#a-menu-of-the-themes) under a menu item |
+| `ThemeUi_FillMenu(Item, OnApplyTheme)` | Makes [a submenu of all themes and three settings](#a-menu-of-the-themes) under a menu item; `OnApplyTheme(Theme, Options, RequiresRestart)` gets what was chosen |
 | `ThemeUi_AddTheme(Name, Ground, Accent, Pane, Menu)` | Adds a [theme of your own](#your-own-themes); `Pane` and `Menu` can be left out |
 | `ThemeUi_AddThemes(Folder)` | Adds those of the files `*.ini` in a folder, and tells what is wrong with the ones left out |
 | `ThemeUi_SetTint(Value)` | `False`: the panes, dialogs and menus are white, without a tint of the window's colour, in a dark theme too; before `ThemeUi_UseTheme`. `ThemeUi_CanTint(Name)` tells whether that changes a theme |
@@ -144,32 +146,48 @@ In the dark themes also:
 | `ThemeUi_DpiOf(Wnd)` | The DPI Windows lays out a window for: [a control that draws itself](#a-control-that-draws-itself-at-every-dpi) goes by it. Needs no theme |
 | `ThemeUi_AtDpi(Size, Dpi)` | A size in pixels at 96 dpi, at another DPI |
 
+### Another theme in a running program
+
+A theme is chosen before the first form is made, so the program has to start again for another one. `ThemeUi_SetTheme` does that: it asks the user, closes the main form, whose `OnCloseQuery` can still refuse, and starts the program with the parameters it had and these:
+
+```
+"theme=Cool Breeze" tint=1 messages=1 border=0
+```
+
+```pascal
+ThemeUi_SetTheme('Cool Breeze', [toTinted, toMessageDialogs]);         // tinted panes, themed message boxes, no border
+ThemeUi_SetTheme('Cool Breeze', [toTinted, toMessageDialogs], False);  // the same without the question
+```
+
+The result is `False` when there is no such theme, the user said no, or something in the program refused its end: it goes on as it was then. The `.dpr` reads the parameters:
+
+```pascal
+ThemeUi_SetTint(ThemeUi_Param('tint') <> '0');
+ThemeUi_SetMessageDialogs(ThemeUi_Param('messages') <> '0');
+ThemeUi_SetBorder(ThemeUi_Param('border') <> '0');
+if not ThemeUi_UseTheme(ThemeUi_Param('theme')) then ThemeUi_UseTheme('Dark');
+```
+
+To have the theme at every later start too, keep it in your program's own settings, once the result is `True`.
+
 ### A menu of the themes
 
-`ThemeUi_FillMenu` fills a menu item with all themes, each with its colours and the one in use checked, as Visual Studio has it. Under a line are the settings *Tinted panes*, *Themed message boxes* and *Window border*. Call it once, after the themes are added:
+`ThemeUi_FillMenu` fills a menu item with all themes, each with its colours and the one in use checked, as Visual Studio has it. Under a line are the settings *Tinted panes*, *Themed message boxes* and *Window border*. Call it once, after the themes are added, with the method that gets what was chosen:
 
 ```pascal
 procedure TfrmMain.FormCreate(Sender: TObject);
 begin
-  ThemeUi_FillMenu(miThemes);
+  ThemeUi_FillMenu(miThemes, ApplyTheme);
 end;
 
-procedure TfrmMain.miThemesClick(Sender: TObject);   // OnClick of miThemes
-var
-  Item: TMenuItem;
+procedure TfrmMain.ApplyTheme(const Theme: string; Options: TThemeOptions; RequiresRestart: Boolean);
 begin
-  Item := TMenuItem(Sender);
-  case TThemeChoice(Item.Tag) of                    // SaveTheme, SaveSetting and Restart are yours
-    tcTheme: SaveTheme(StripHotkey(Item.Caption));
-    tcTint: SaveSetting('Tint', Item.Checked);
-    tcMessages: SaveSetting('Messages', Item.Checked);
-    tcBorder: SaveSetting('Border', Item.Checked);
-  end;
-  if TThemeChoice(Item.Tag) in [tcTheme, tcTint] then Restart;
+  if RequiresRestart and not ThemeUi_SetTheme(Theme, Options) then Exit;   // the user said no
+  SaveTheme(Theme, Options);                                               // yours: for the next start
 end;
 ```
 
-The items take over the `OnClick` of `miThemes`: `Sender` is the chosen one. A setting is changed already then, the message boxes and the border at once; the tint, as a theme, needs a new start of the program. In *System*, which has neither themed message boxes nor a border of its own, these two are disabled. Items `miThemes` has already stay under the themes. The colours are drawn while a theme is in use.
+The method gets the theme and all settings as they are with the choice. `RequiresRestart` is `True` for a theme and for the tint; the message boxes and the border have changed already. The theme in use does not call it. In *System*, which has neither themed message boxes nor a border of its own, these two are disabled. Items `miThemes` has already stay under the themes. The colours are drawn while a theme is in use.
 
 ### A control that is left out, or adapts itself
 

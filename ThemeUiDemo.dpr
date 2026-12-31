@@ -33,10 +33,10 @@ begin
   Application.Initialize;
   Application.Title := 'ThemeUi Demo';
   Problems := ThemeUi_AddThemes(ExtractFilePath(ParamStr(0)) + 'Themes');
-  ThemeUi_SetTint(IsOn(TintParam));
-  ThemeUi_SetMessageDialogs(IsOn(MessagesParam));
-  ThemeUi_SetBorder(IsOn(BorderParam));
-  if not ThemeUi_UseTheme(ParamOf(ThemeParam)) then ThemeUi_UseTheme('Dark');
+  ThemeUi_SetTint(IsOn('tint'));
+  ThemeUi_SetMessageDialogs(IsOn('messages'));
+  ThemeUi_SetBorder(IsOn('border'));
+  if not ThemeUi_UseTheme(ThemeUi_Param('theme')) then ThemeUi_UseTheme('Dark');
   // a rich edit has colours of its own in its text
   ThemeUi_Exclude([ComCtrls.TRichEdit]);
   Application.CreateForm(TfrmMain, frmMain);

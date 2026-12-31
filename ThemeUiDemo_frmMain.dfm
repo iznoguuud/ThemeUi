@@ -147,7 +147,7 @@ object frmMain: TfrmMain
       Hint = 'ThemeUi_SetTint: the demo starts again'
       Caption = 'Tinted panes'
       TabOrder = 1
-      OnClick = cbThemeChange
+      OnClick = chkTintClick
     end
     object chkMessages: TCheckBox
       Left = 480
@@ -1041,7 +1041,6 @@ object frmMain: TfrmMain
       object miThemes: TMenuItem
         Caption = 'Themes'
         GroupIndex = 1
-        OnClick = miThemesClick
       end
     end
     object miHelp: TMenuItem

@@ -200,15 +200,18 @@ var
 procedure ThemeUi_GetThemes(Names: TStrings);
 
 type
-  // What an item of ThemeUi_FillMenu's is for: its Tag
-  TThemeChoice = (tcTheme, tcTint, tcMessages, tcBorder);
+  // The settings of ThemeUi_SetTint, ThemeUi_SetMessageDialogs and ThemeUi_SetBorder: in the set are those that are on
+  TThemeOption = (toTinted, toMessageDialogs, toBorder);
+  TThemeOptions = set of TThemeOption;
+  // Theme and Options as they are with what was chosen. RequiresRestart: the program has to start again for them
+  // (ThemeUi_SetTheme), else they are in force
+  TApplyThemeEvent = procedure(const Theme: string; Options: TThemeOptions; RequiresRestart: Boolean) of object;
 
 // All themes as a submenu of Item, each with its colours, the one in use checked: Light, Dark, the others by their
-// names, System; under a line the settings of ThemeUi_SetTint, ThemeUi_SetMessageDialogs and ThemeUi_SetBorder; all of
-// it over the items Item has already. Call it once, after the themes are added. Item's OnClick becomes that of the new
-// items: it gets the chosen one as Sender, its Tag is a TThemeChoice. A theme's name is StripHotkey(Caption). A setting
-// is changed before that, Checked is its new value: the tint has an effect once a theme is chosen again
-procedure ThemeUi_FillMenu(Item: TMenuItem);
+// names, System; under a line the TThemeOptions; all of it over the items Item has already. Call it once, after the
+// themes are added. OnApplyTheme comes with each choice but that of the theme in use. A theme and the tint require a
+// restart, which is left to the event
+procedure ThemeUi_FillMenu(Item: TMenuItem; OnApplyTheme: TApplyThemeEvent);
 
 // A theme of your own, before it is chosen; it takes the place of one of that name. Ground is the window's, which makes
 // it a light theme or a dark one, Accent the colour of what is chosen or has the focus. Pane, of the lists, the edit
@@ -223,6 +226,14 @@ function ThemeUi_AddThemes(const Folder: string): string;
 // Before the first form is made: the hooks do not take back what they did to a control. False: there is no theme Name,
 // and nothing has changed
 function ThemeUi_UseTheme(const Name: string): Boolean;
+
+// Another theme in a running program, or other Options. The program starts again for it: the user is asked first, but
+// with Ask False. The main form is closed, and can refuse that; then the program is started with its own parameters and
+// theme=<Name>, tint=, messages= and border= (0 or 1), which it reads by ThemeUi_Param. False: there is no theme Name,
+// the user said no, or the program does not end
+function ThemeUi_SetTheme(const Name: string; Options: TThemeOptions; Ask: Boolean = True): Boolean;
+// The value of the parameter Name=<value> of the program's command line, '' without it
+function ThemeUi_Param(const Name: string): string;
 
 // Whether a dialog has its caption in large letters on its own ground in the themes with colours (it has without this
 // call), or Windows' title bar in the theme's ground; for the dialogs shown first from then on
@@ -262,7 +273,7 @@ implementation
 
 uses
   Types, {$IFDEF UNICODE} UITypes, {$ENDIF} SysUtils, Math, ImgList, Grids, CheckLst, ToolWin, CommCtrl,
-  ExtCtrls, Buttons, Themes, UxTheme, ShellAPI, Consts;
+  ExtCtrls, Buttons, Themes, UxTheme, ShellAPI, Consts, Dialogs;
 
 const
   Opacity: array[Boolean] of Single = (1, 0.5);   // of what is drawn for something enabled, disabled
@@ -629,14 +640,14 @@ type
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
   end;
 
-  TChangeSetting = procedure(Value: Boolean);
-
   // an item of ThemeUi_FillMenu's: a theme, with its colours in the place of an image, or a setting
   TThemeItem = class(TMenuItem)
   private
     FGround, FAccent: TColor;            // clNone: a theme without colours of its own, or none
-    FValue: PBoolean;                    // the setting, nil for a theme ...
-    FChange: TChangeSetting;             // ... and what changes it
+    FTheme: string;                      // '' for a setting ...
+    FOption: TThemeOption;               // ... which is this one
+    FOnApply: TApplyThemeEvent;
+    function InUse: Boolean;
     procedure DrawSwatch(DC: HDC; const R: TRect);
   public
     procedure Click; override;
@@ -1377,21 +1388,49 @@ end;
 
 { TThemeItem }
 
-procedure TThemeItem.Click;
+function ThemeInUse: string;
 begin
-  if Enabled and (FValue <> nil) then
-  begin
-    FChange(not FValue^);
-    Checked := FValue^;
-  end;
-  inherited Click;
+  if Painter = nil then Result := '' else Result := Painter.Theme;
 end;
 
-// the menu opens: the program can have changed the setting itself
+function OptionsInUse: TThemeOptions;
+begin
+  Result := [];
+  if PanesTinted then Include(Result, toTinted);
+  if ThemedTasks then Include(Result, toMessageDialogs);
+  if WindowBorder then Include(Result, toBorder);
+end;
+
+function TThemeItem.InUse: Boolean;
+begin
+  if FTheme <> '' then Result := SameText(FTheme, ThemeInUse) else Result := FOption in OptionsInUse;
+end;
+
+procedure TThemeItem.Click;
+var
+  Theme: string;
+  Options: TThemeOptions;
+begin
+  inherited Click;
+  if not Enabled or (FTheme <> '') and InUse then Exit;
+  Theme := FTheme;
+  Options := OptionsInUse;
+  if Theme = '' then
+  begin
+    Theme := ThemeInUse;
+    if InUse then Exclude(Options, FOption) else Include(Options, FOption);
+    case FOption of
+      toMessageDialogs: ThemeUi_SetMessageDialogs(FOption in Options);
+      toBorder: ThemeUi_SetBorder(FOption in Options);
+    end;
+  end;
+  if Assigned(FOnApply) then FOnApply(Theme, Options, (FTheme <> '') or (FOption = toTinted));
+end;
+// the menu opens: the program can have changed a setting itself
 procedure TThemeItem.InitiateAction;
 begin
   inherited InitiateAction;
-  if FValue <> nil then Checked := FValue^;
+  Checked := InUse;
 end;
 
 // the window's ground in the accent colour, as Visual Studio has it; one with a colour has a small box in the corner
@@ -4798,39 +4837,33 @@ begin
   Names.EndUpdate;
 end;
 
-procedure ThemeUi_FillMenu(Item: TMenuItem);
+procedure ThemeUi_FillMenu(Item: TMenuItem; OnApplyTheme: TApplyThemeEvent);
 const
   First: array[0..1] of string = ('Light', 'Dark');
 var
   Place: Integer;
 
-  function Add(const Caption: string; Choice: TThemeChoice = tcTheme): TThemeItem;
+  procedure Insert(New: TMenuItem);
   begin
-    Result := TThemeItem.Create(Item);
-    Result.Caption := Caption;
-    Result.Tag := Ord(Choice);
-    Result.OnClick := Item.OnClick;
-    Result.FGround := clNone;
-    Item.Insert(Place, Result);
+    Item.Insert(Place, New);
     Inc(Place);
   end;
 
-  procedure AddSetting(const Caption: string; Choice: TThemeChoice; var Value: Boolean; Change: TChangeSetting;
-    Enabled: Boolean = True);
-  var
-    New: TThemeItem;
+  function Add(const Caption: string): TThemeItem;
   begin
-    New := Add(Caption, Choice);
-    New.FValue := @Value;
-    New.FChange := Change;
-    New.Checked := Value;
-    New.Enabled := Enabled;
+    Result := TThemeItem.Create(Item);
+    Result.Caption := Caption;
+    Result.FOnApply := OnApplyTheme;
+    Result.FGround := clNone;
+    Insert(Result);
   end;
 
+const
+  Captions: array[TThemeOption] of string = ('Tinted panes', 'Themed message boxes', 'Window border');
 var
   Names: TStringList;
+  Option: TThemeOption;
   I, P: Integer;
-  HasColors: Boolean;
 begin
   Place := 0;
   Names := TStringList.Create;
@@ -4843,9 +4876,9 @@ begin
     for I := 0 to Names.Count - 1 do
       with Add(StringReplace(Names[I], cHotkeyPrefix, cHotkeyPrefix + cHotkeyPrefix, [rfReplaceAll])) do
       begin
+        FTheme := Names[I];
         RadioItem := True;
-        Checked := (Painter <> nil) and SameText(Painter.Theme, Names[I]);
-        P := PaletteOf(Names[I]);
+        P := PaletteOf(FTheme);
         if P < 0 then Continue;
         FGround := Palettes[P].Ground;
         FAccent := Palettes[P].Accent;
@@ -4853,13 +4886,16 @@ begin
   finally
     Names.Free;
   end;
-  Add(cLineCaption);
-  HasColors := (Painter <> nil) and Painter.OwnControls;     // System leaves the boxes and the border as they are
-  AddSetting('Tinted panes', tcTint, PanesTinted, ThemeUi_SetTint);
-  AddSetting('Themed message boxes', tcMessages, ThemedTasks, ThemeUi_SetMessageDialogs, HasColors);
-  AddSetting('Window border', tcBorder, WindowBorder, ThemeUi_SetBorder, HasColors);
-  Item.OnClick := nil;         // the VCL calls it at each opening of the submenu too
+  Insert(NewLine);
+  for Option := Low(Option) to High(Option) do
+    with Add(Captions[Option]) do
+    begin
+      FOption := Option;
+      // System leaves the message boxes and the border as they are
+      Enabled := (Option = toTinted) or (Painter <> nil) and Painter.OwnControls;
+    end;
 end;
+
 // Theme among the Palettes; without a Pane or a Menu with those made of its Ground
 procedure AddPalette(Theme: TPalette);
 const
@@ -7326,6 +7362,64 @@ begin
   CreationHook := SetWindowsHookEx(WH_CBT, @CreationProc, 0, GetCurrentThreadId);
 end;
 
+resourcestring
+  SStartAgain = 'The program has to start again to show the theme "%s".' + sLineBreak + sLineBreak +
+    'Start it again now?';
+
+var
+  NextStart: string;           // the parameters the program is started with again at its end, '' when it is not
+
+// Param is Name=<value>
+function IsParam(const Param, Name: string): Boolean;
+begin
+  Result := SameText(Copy(Param, 1, Length(Name) + 1), Name + '=');
+end;
+
+function ThemeUi_Param(const Name: string): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to ParamCount do
+    if IsParam(ParamStr(I), Name) then Result := Copy(ParamStr(I), Length(Name) + 2, MaxInt);
+end;
+
+function ThemeUi_SetTheme(const Name: string; Options: TThemeOptions; Ask: Boolean): Boolean;
+const
+  ThemeName = 'theme';
+  Names: array[TThemeOption] of string = ('tint', 'messages', 'border');
+var
+  Params: string;
+  Option: TThemeOption;
+  I: Integer;
+  Own: Boolean;
+  Msg: TMsg;
+begin
+  Result := (PaletteOf(Name) >= 0) or SameText(Name, SystemName);
+  if Result and Ask then Result := MessageDlg(Format(SStartAgain, [Name]), mtConfirmation, [mbYes, mbNo], 0) = mrYes;
+  if not Result then Exit;
+  Params := Format('"%s=%s"', [ThemeName, Name]);
+  for Option := Low(Option) to High(Option) do
+    Params := Params + Format(' %s=%d', [Names[Option], Ord(Option in Options)]);
+  for I := 1 to ParamCount do
+  begin
+    Own := IsParam(ParamStr(I), ThemeName);
+    for Option := Low(Option) to High(Option) do Own := Own or IsParam(ParamStr(I), Names[Option]);
+    if not Own then Params := Params + ' "' + ParamStr(I) + '"';
+  end;
+  if Application.MainForm <> nil then Application.MainForm.Close else Application.Terminate;
+  // the main form and the program's terminate procedures can refuse the end: without one there is no WM_QUIT
+  Result := Application.Terminated or PeekMessage(Msg, 0, WM_QUIT, WM_QUIT, PM_NOREMOVE);
+  if Result then NextStart := Params;
+end;
+
+// once the forms are gone: what they keep at their end is there for the new start
+procedure StartAgain;
+begin
+  if NextStart <> '' then
+    ShellExecute(0, nil, PChar(ParamStr(0)), PChar(NextStart), nil, SW_SHOWNORMAL);
+end;
+
 procedure ThemeUi_SetCaptions(Value: Boolean);
 begin
   LargeCaptions := Value;
@@ -7398,5 +7492,6 @@ initialization
 
 finalization
   FreeAll;
+  StartAgain;
 
 end.

@@ -14,7 +14,7 @@ interface
 
 uses
   Windows, Messages, SysUtils, {$IFDEF UNICODE} UITypes, {$ENDIF} Classes, Graphics, Controls, Forms, Dialogs,
-  Menus, ImgList, StdCtrls, ExtCtrls, ComCtrls, ToolWin, Buttons, Grids, CheckLst, ShellAPI, ThemeUi;
+  Menus, ImgList, StdCtrls, ExtCtrls, ComCtrls, ToolWin, Buttons, Grids, CheckLst, ThemeUi;
 
 type
   // One that takes the colours of the theme itself, although its class is excluded: with a Tag of 1
@@ -152,7 +152,7 @@ type
     miThemes: TMenuItem;
     procedure FormCreate(Sender: TObject);
     procedure cbThemeChange(Sender: TObject);
-    procedure miThemesClick(Sender: TObject);
+    procedure chkTintClick(Sender: TObject);
     procedure chkMessagesClick(Sender: TObject);
     procedure chkBorderClick(Sender: TObject);
     procedure btnDialogClick(Sender: TObject);
@@ -160,21 +160,16 @@ type
     procedure btnFileClick(Sender: TObject);
     procedure miExitClick(Sender: TObject);
     procedure miAboutClick(Sender: TObject);
+  private
+    procedure ShowTint(Value: Boolean);
+    procedure StartAgain;
+    procedure ApplyTheme(const Theme: string; Options: TThemeOptions; RequiresRestart: Boolean);
   end;
 
 var
   frmMain: TfrmMain;
 
-const
-  // Of the command line
-  ThemeParam = 'theme=';
-  TintParam = 'tint=';
-  MessagesParam = 'messages=';
-  BorderParam = 'border=';
-
-// The value of the command line's parameter Name, '' without it
-function ParamOf(const Name: string): string;
-// ... False: it is 0
+// False: the command line's parameter Name is 0
 function IsOn(const Name: string): Boolean;
 
 implementation
@@ -184,18 +179,10 @@ uses
 
 {$R *.dfm}
 
-function ParamOf(const Name: string): string;
-var
-  I: Integer;
-begin
-  Result := '';
-  for I := 1 to ParamCount do
-    if SameText(Copy(ParamStr(I), 1, Length(Name)), Name) then Result := Copy(ParamStr(I), Length(Name) + 1, MaxInt);
-end;
 
 function IsOn(const Name: string): Boolean;
 begin
-  Result := ParamOf(Name) <> '0';
+  Result := ThemeUi_Param(Name) <> '0';
 end;
 
 { TRichEdit }
@@ -223,15 +210,13 @@ var
   Node: TTreeNode;
   I, J: Integer;
 begin
-  ThemeUi_FillMenu(miThemes);
+  ThemeUi_FillMenu(miThemes, ApplyTheme);
   ThemeUi_GetThemes(cbTheme.Items);
   cbTheme.ItemIndex := cbTheme.Items.IndexOf(Painter.Theme);
-  chkTint.OnClick := nil;       // it is set, not clicked
-  chkTint.Checked := IsOn(TintParam);
-  chkTint.OnClick := cbThemeChange;
-  chkMessages.Checked := IsOn(MessagesParam);
+  ShowTint(IsOn('tint'));
+  chkMessages.Checked := IsOn('messages');
   chkMessages.Enabled := Painter.OwnControls;   // System leaves the boxes as they are
-  chkBorder.Checked := IsOn(BorderParam);
+  chkBorder.Checked := IsOn('border');
   chkBorder.Enabled := Painter.OwnControls;     // ... and the border
   StatusBar1.Panels[2].Text := 'Theme: ' + Painter.Theme;
   for I := 1 to 4 do
@@ -268,33 +253,46 @@ begin
   end;
 end;
 
-// A theme and its options are chosen before the first form is made: the demo starts anew
-procedure TfrmMain.cbThemeChange(Sender: TObject);
-const
-  Values: array[Boolean] of string = ('0', '1');
+// the check box is set, not clicked
+procedure TfrmMain.ShowTint(Value: Boolean);
 begin
-  ShellExecute(0, nil, PChar(ParamStr(0)), PChar('"' + ThemeParam + cbTheme.Text + '" ' + TintParam +
-    Values[chkTint.Checked] + ' ' + MessagesParam + Values[chkMessages.Checked] + ' ' +
-    BorderParam + Values[chkBorder.Checked]), nil, SW_SHOWNORMAL);
-  Close;
+  chkTint.OnClick := nil;
+  chkTint.Checked := Value;
+  chkTint.OnClick := chkTintClick;
 end;
 
-// of the items ThemeUi_FillMenu made; a check box that changes does the rest
-procedure TfrmMain.miThemesClick(Sender: TObject);
+// the theme and the tint are chosen before the first form is made: without a new start the tool bar shows those in use
+procedure TfrmMain.StartAgain;
 var
-  Item: TMenuItem;
+  Options: TThemeOptions;
 begin
-  Item := TMenuItem(Sender);
-  case TThemeChoice(Item.Tag) of
-    tcTheme:
-      begin
-        cbTheme.ItemIndex := cbTheme.Items.IndexOf(StripHotkey(Item.Caption));
-        cbThemeChange(Sender);
-      end;
-    tcTint: chkTint.Checked := Item.Checked;
-    tcMessages: chkMessages.Checked := Item.Checked;
-    tcBorder: chkBorder.Checked := Item.Checked;
-  end;
+  Options := [];
+  if chkTint.Checked then Include(Options, toTinted);
+  if chkMessages.Checked then Include(Options, toMessageDialogs);
+  if chkBorder.Checked then Include(Options, toBorder);
+  if ThemeUi_SetTheme(cbTheme.Text, Options) then Exit;
+  cbTheme.ItemIndex := cbTheme.Items.IndexOf(Painter.Theme);
+  ShowTint(IsOn('tint'));
+end;
+
+procedure TfrmMain.cbThemeChange(Sender: TObject);
+begin
+  if cbTheme.Text <> Painter.Theme then StartAgain;
+end;
+
+procedure TfrmMain.chkTintClick(Sender: TObject);
+begin
+  StartAgain;
+end;
+
+// chosen in the menu ThemeUi_FillMenu made: the tool bar shows the same
+procedure TfrmMain.ApplyTheme(const Theme: string; Options: TThemeOptions; RequiresRestart: Boolean);
+begin
+  cbTheme.ItemIndex := cbTheme.Items.IndexOf(Theme);
+  ShowTint(toTinted in Options);
+  chkMessages.Checked := toMessageDialogs in Options;
+  chkBorder.Checked := toBorder in Options;
+  if RequiresRestart then StartAgain;
 end;
 
 procedure TfrmMain.chkMessagesClick(Sender: TObject);
