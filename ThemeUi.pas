@@ -32,8 +32,9 @@ unit ThemeUi;
 // - Lists: the theme's selected row in every TListBox (a standard one made owner-drawn; one that draws its rows itself,
 //   by an OnDrawItem or as a class of its own, gets them with their ground drawn, never selected and with a clear
 //   brush: only its text is seen), but for System in a TCheckListBox too, and in the row-selecting report TListViews
-//   whose drawing the program leaves alone (the row under the mouse stays the list view's own). A disabled list is
-//   grey: its ground, its texts and its check boxes, no row marked selected.
+//   whose drawing the program leaves alone (the row under the mouse stays the list view's own). A disabled list, tree
+//   or grid is grey: its ground, its texts and its check boxes, no row marked selected (but for System in a
+//   TCheckListBox). A disabled field or memo has grey texts alone.
 // - Status bars: the panels' texts on the bar's Color.
 // - The frame of lists, trees, grids, memos and of every TCustomPanel with BorderStyle bsSingle is drawn here, in the
 //   accent colour with the focus inside, in the place of the sunken edge.
@@ -409,6 +410,17 @@ type
     procedure WndProc(var Message: TMessage); override;
   end;
 
+  // a list, a tree or a grid: its ground while it is disabled, by its brush, which its frame and its scroll bars go by
+  // too
+  TPaneHook = class(TThemeHook)
+  private
+    procedure TakeGround;
+  protected
+    procedure WndProc(var Message: TMessage); override;
+  public
+    constructor Create(AOwner: TComponent); override;
+  end;
+
   // a control painted here alone, in one piece
   TPaintedHook = class(TThemeHook)
   protected
@@ -419,10 +431,28 @@ type
     procedure WndProc(var Message: TMessage); override;
   end;
 
+  // A disabled rich edit in a theme with colours: painted as an enabled one, then made fainter. Windows gives it the
+  // system's ground, and RAD Studio's VCL sets the system colours of the whole desktop while it paints one, to the
+  // theme's here
+  TRichHook = class(TPaintedHook)
+  private
+    {$IFDEF UNICODE}
+    FTold: HWND;                 // its window, once that has been told it is enabled
+    {$ELSE}
+    procedure PaintFainter(var Message: TMessage);
+    {$ENDIF}
+    function Own: Boolean;
+  protected
+    procedure Paint(DC: HDC); override;
+    procedure Finish(const B: TBuffer); override;
+    procedure WndProc(var Message: TMessage); override;
+  end;
+
   // the grid's own painting, then its lines and its header's texts again
   TGridHook = class(TPaintedHook)
   protected
     procedure Paint(DC: HDC); override;
+    procedure Finish(const B: TBuffer); override;
   public
     constructor Create(AOwner: TComponent); override;
   end;
@@ -461,6 +491,14 @@ type
 
   // a check box or a radio button: its mark is the painter's, and Windows would draw its text black in a dark theme
   TCheckHook = class(TPaintedHook)
+  protected
+    procedure Paint(DC: HDC); override;
+    procedure WndProc(var Message: TMessage); override;
+  end;
+
+  // a TStaticText with OwnControls: on its parent's ground Windows draws its text black, a disabled one's with a white
+  // edge
+  TStaticHook = class(TPaintedHook)
   protected
     procedure Paint(DC: HDC); override;
     procedure WndProc(var Message: TMessage); override;
@@ -544,9 +582,11 @@ type
       Info: TScrollBarInfo;
       Hot: TBarPart;
     end;
+    FGround: TColor;             // Ground, as the windows were painted last
     FSeen: Boolean;              // one of the windows can be shown
     FFollowing: Boolean;         // Follow is at work: what it does sends messages it would be called for
     FHeld: Boolean;              // a mouse button is down on a bar: what is under the mouse stays so
+    function Ground: TColor;
     function Find(Kind: TBarKind; Style: Longint; out Info: TScrollBarInfo): Boolean;
     procedure Paint(Kind: TBarKind; DC: HDC; const Info: TScrollBarInfo);
     procedure PaintWindow(Wnd: HWND; DC: HDC);
@@ -621,8 +661,20 @@ type
     procedure WndProc(var Message: TMessage); override;
   end;
 
+  // one whose caption the VCL paints in the system's colours
+  TCaptionHook = class(TThemeHook)
+  protected
+    procedure PaintIn(var Message: TMessage; Ink, Light, Shade: TColor);
+  end;
+
   // a TBitBtn or a TSpeedButton: the VCL paints it, by Windows' style of a push button, which DrawPart draws
-  TOwnButtonHook = class(TThemeHook)
+  TOwnButtonHook = class(TCaptionHook)
+  protected
+    procedure WndProc(var Message: TMessage); override;
+  end;
+
+  // a label, which the VCL draws raised while it is disabled
+  TLabelHook = class(TCaptionHook)
   protected
     procedure WndProc(var Message: TMessage); override;
   end;
@@ -713,6 +765,8 @@ var
   WindowsThemeData: function(Wnd: HWND; Classes: LPCWSTR): HTHEME; stdcall;   // OpenThemeData
   WindowsDrawPart: function(Data: HTHEME; DC: HDC; Part, State: Integer; const R: TRect; Clip: PRect): HRESULT;
     stdcall;                   // DrawThemeBackground
+  WindowsPartColor: function(Data: HTHEME; Part, State, Prop: Integer; out Color: COLORREF): HRESULT;
+    stdcall;                   // GetThemeColor
   // what the parts of a task dialog need too: OpenThemeDataForDpi, DrawThemeBackgroundEx, DrawThemeText,
   // DrawThemeTextEx, GetThemeColor (nil: they are left as Windows has them)
   WindowsThemeDataForDpi: function(Wnd: HWND; Classes: LPCWSTR; Dpi: UINT): HTHEME; stdcall;
@@ -804,7 +858,8 @@ procedure RoundBox(DC: HDC; const R: TRect; Inside, Edge, Outside: TColor); forw
 function SetDwmValue(Wnd: HWND; Attribute, Value: DWORD): Boolean; forward;
 procedure TurnPixels(Bits: PPixels; Count: Integer; Opaque: Boolean); forward;
 function Tint(Color: TColor): TColor; forward;
-procedure TintPixels(Bits: PPixels; Count: Integer; Opaque, Accents: Boolean); forward;
+procedure TintPixels(Bits: PPixels; Count: Integer; Opaque: Boolean; Accent: TColor); forward;
+procedure PartButtonColors(State: Integer; out Outside, Inside, Edge, Ink: TColor); forward;
 function DrawPart(Data: HTHEME; DC: HDC; Part, State: Integer; const R: TRect; Clip: PRect): HRESULT; stdcall; forward;
 function TasksThemed: Boolean; forward;
 
@@ -980,6 +1035,32 @@ end;
 function RowOf(const B: TBuffer; Y: Integer): PPixels;
 begin
   Result := @B.Bits[Y * B.Stride];
+end;
+
+// what B has in R, drawn on the ground From, on Ground instead, and as far from it as Strength says, 0 to 1
+procedure ChangeGround(const B: TBuffer; R: TRect; From, Ground: TColor; Strength: Single);
+var
+  New: array[0..2, Byte] of Byte;   // blue, green and red, as a pixel has them
+  I, K, X, Y, Was, Wanted: Integer;
+  Row: PPixels;
+begin
+  if not IntersectRect(R, R, B.R) then Exit;
+  From := ColorToRGB(From);
+  Ground := ColorToRGB(Ground);
+  for K := 0 to 2 do
+  begin
+    Was := (From shr (16 - 8 * K)) and $FF;
+    Wanted := (Ground shr (16 - 8 * K)) and $FF;
+    for I := 0 to 255 do New[K, I] := EnsureRange(Round(Wanted + (I - Was) * Strength), 0, 255);
+  end;
+  GdiFlush;                    // the pixels are there
+  for Y := R.Top - B.R.Top to R.Bottom - B.R.Top - 1 do
+  begin
+    Row := RowOf(B, Y);
+    for X := R.Left - B.R.Left to R.Right - B.R.Left - 1 do
+      Row[X] := New[0, Row[X] and $FF] or New[1, (Row[X] shr 8) and $FF] shl 8 or
+        New[2, (Row[X] shr 16) and $FF] shl 16;
+  end;
 end;
 
 // the client area of the window Wnd and (Window) all of it, both from the window's corner, as GetWindowDC draws
@@ -1273,6 +1354,24 @@ end;
 function RowColor(List: TControl): TColor;
 begin
   if List.Enabled then Result := TControlAccess(List).Font.Color else Result := Painter.GrayColor;
+end;
+
+// the ground of a list, a tree or a grid: its Color, while it is disabled the theme's, but for one left out of that
+function PaneColor(Control: TControl): TColor;
+begin
+  if Control.Enabled or LightNow then Result := TControlAccess(Control).Color else Result := Painter.DisabledColor;
+end;
+
+// a caption on Ground, grey while its control is disabled
+function CaptionColor(Control: TControl; Ground: TColor): TColor;
+begin
+  if Control.Enabled then Result := TControlAccess(Control).Font.Color else Result := Painter.GrayOn(Ground);
+end;
+
+// the accent colour in what shows a value, grey while that is disabled
+function ValueColor(Control: TControl): TColor;
+begin
+  if Control.Enabled then Result := Painter.Accent else Result := ColorToRGB(clBtnShadow);
 end;
 
 function IsBarItem(Item: TMenuItem): Boolean;
@@ -1711,13 +1810,14 @@ end;
 procedure TThemeHook.DrawListRow(var Message: TMessage; Ground: TColor; Items: TStrings; Mark: Integer);
 var
   Size: TSize;
-  Ink: TColor;
+  Ink, Before: TColor;
   List: TWinControl;
   D: TDrawItemStruct;
   B: TBuffer;
   M: TMessage;
 begin
   List := TWinControl(FControl);
+  Before := List.Brush.Color;
   Ink := RowColor(List);
   D := PDrawItemStruct(Message.LParam)^;
   B := BeginBuffer(D.hDC, D.rcItem);
@@ -1743,9 +1843,11 @@ begin
       // the list fills its rows with it
       List.Brush.Style := bsClear;
       FOldProc(M);
+      // in the colours of an enabled one
+      if not List.Enabled then ChangeGround(B, B.R, Ground, Ground, Opacity[True]);
     end;
   finally
-    if Items = nil then List.Brush.Color := TControlAccess(List).Color;
+    if Items = nil then List.Brush.Color := Before;
     EndBuffer(B);
   end;
   Message.Result := 1;
@@ -2112,6 +2214,43 @@ begin
     PaintFrame;
 end;
 
+{ TPaneHook }
+
+constructor TPaneHook.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  if not FControl.Enabled then TakeGround;
+end;
+
+// a tree is told its own, the others ask for the brush
+procedure TPaneHook.TakeGround;
+var
+  Control: TWinControl;
+begin
+  if LightNow then Exit;
+  Control := TWinControl(FControl);
+  Control.Brush.Color := PaneColor(Control);
+  if not Control.HandleAllocated then Exit;
+  if Control is TCustomTreeView then Control.Perform(TVM_SETBKCOLOR, 0, ColorToRGB(Control.Brush.Color));
+  RedrawWindow(Control.Handle, nil, 0, RDW_INVALIDATE or RDW_ERASE or RDW_FRAME or RDW_ALLCHILDREN);
+end;
+
+procedure TPaneHook.WndProc(var Message: TMessage);
+begin
+  if (Message.Msg = WM_ERASEBKGND) and not FControl.Enabled and not LightNow then
+  begin
+    Fill(HDC(Message.WParam), FControl.ClientRect, PaneColor(FControl));
+    Message.Result := 1;
+    Exit;
+  end;
+  inherited WndProc(Message);
+  case Message.Msg of
+    CM_ENABLEDCHANGED: TakeGround;
+    // the VCL has given it its Color again, or made its window anew
+    CM_COLORCHANGED, CM_SHOWINGCHANGED: if not FControl.Enabled then TakeGround;
+  end;
+end;
+
 { TListBoxHook }
 
 constructor TListBoxHook.Create(AOwner: TComponent);
@@ -2183,7 +2322,6 @@ end;
 procedure TListBoxHook.WndProc(var Message: TMessage);
 var
   List: TListBox;
-  Ground: TColor;
 begin
   List := TListBox(FControl);
   if (FControl is TCheckListBox) and ((Message.Msg = WM_LBUTTONDOWN) or (Message.Msg = WM_LBUTTONDBLCLK)) then
@@ -2192,25 +2330,11 @@ begin
   if (FControl is TCheckListBox) and (Message.Msg = LB_SETITEMHEIGHT) and Painter.OwnControls and
     (TCheckListBox(FControl).Style = lbStandard) then
     Message.LParam := Max(Message.LParam, CheckSize.cy + CheckGap);
-  if List.Enabled then Ground := List.Color else Ground := Painter.DisabledColor;
-  if (Message.Msg = CN_DRAWITEM) and (Integer(PDrawItemStruct(Message.LParam)^.itemID) >= 0) then
-  begin
-    if FControl is TCheckListBox then DrawChecked(Message, Ground)
-    else if Assigned(List.OnDrawItem) or not FStandard then DrawListRow(Message, Ground, nil)
-    else DrawListRow(Message, Ground, List.Items);
-  end
-  else
-  begin
-    if (Message.Msg = WM_ERASEBKGND) and not List.Enabled then
-    begin
-      Fill(HDC(Message.WParam), List.ClientRect, Ground);
-      Message.Result := 1;
-      Exit;
-    end;
-    inherited WndProc(Message);
-    // the ground under the rows
-    if (Message.Msg = CN_CTLCOLORLISTBOX) and not List.Enabled then Message.Result := BrushOf(Painter.DisabledColor);
-  end;
+  if (Message.Msg <> CN_DRAWITEM) or (Integer(PDrawItemStruct(Message.LParam)^.itemID) < 0) then
+    inherited WndProc(Message)
+  else if FControl is TCheckListBox then DrawChecked(Message, PaneColor(List))
+  else if Assigned(List.OnDrawItem) or not FStandard then DrawListRow(Message, PaneColor(List), nil)
+  else DrawListRow(Message, PaneColor(List), List.Items);
 end;
 
 { TListViewHook }
@@ -2258,25 +2382,26 @@ var
 begin
   List := TListView(FControl);
   Head := HWND(List.Perform(LVM_GETHEADER, 0, 0));
-  if not Painter.OwnControls or not List.ShowColumnHeaders then Exit;
+  if not Painter.OwnControls or (List.ViewStyle <> vsReport) or not List.ShowColumnHeaders then Exit;
   for I := 0 to List.Columns.Count - 1 do
     if SendMessage(Head, HDM_GETITEMRECT, I, LPARAM(@R)) <> 0 then
     begin
       MapWindowPoints(Head, List.Handle, R, 2);
       // none beside the frame
       if R.Right < List.ClientWidth then
-        Fill(DC, Rect(R.Right - 1, Top, R.Right, Bottom), Painter.LineColor(List.Color));
+        Fill(DC, Rect(R.Right - 1, Top, R.Right, Bottom), Painter.LineColor(PaneColor(List)));
     end;
 end;
 
 // the row's check box, image and texts, where the list puts them, on its accent box (none in a disabled list), or on
-// that of the row under the mouse
+// that of the row under the mouse; an item of a disabled list in another style than vsReport too
 procedure TListViewHook.DrawRow(DC: HDC; Row: Integer; Selected, Hot: Boolean);
 var
   List: TListView;
   Item: TListItem;
   I, Left: Integer;
   S: string;
+  Place: TRect;
 
   // Part (LVIR_...) of column Col of the row
   function Part(Col, Part: Integer): TRect;
@@ -2286,22 +2411,26 @@ var
     else List.Perform(LVM_GETSUBITEMRECT, Row, LPARAM(@Result));
   end;
 
-  // image Index of the list's image list Kind (LVSIL_...) at X, or 3 px before it
-  procedure Image(Kind, Index, X: Integer; Before: Boolean);
+  // image Index of the list's image list Kind (LVSIL_...) in the middle of the height of Place, at X, or 3 px before it
+  procedure Image(Kind, Index, X: Integer; Before: Boolean; const Place: TRect);
   const
     Styles: array[Boolean] of UINT = (ILD_TRANSPARENT or ILD_BLEND50, ILD_TRANSPARENT);
   var
     Images: HIMAGELIST;
     W, H: Integer;
-    R: TRect;
   begin
     Images := HIMAGELIST(List.Perform(LVM_GETIMAGELIST, Kind, 0));
     if (Images = 0) or (Index < 0) then Exit;
     ImageList_GetIconSize(Images, W, H);
     if Before then Dec(X, W + 3);
-    R := Part(0, LVIR_BOUNDS);
-    ImageList_DrawEx(Images, Index, DC, X, (R.Top + R.Bottom - H) div 2, 0, 0, CLR_NONE,
+    ImageList_DrawEx(Images, Index, DC, X, (Place.Top + Place.Bottom - H) div 2, 0, 0, CLR_NONE,
       ColorToRGB(Painter.DisabledColor), Styles[List.Enabled]);
+  end;
+
+  procedure CheckMark(const Place: TRect);
+  begin
+    Image(LVSIL_STATE, List.Perform(LVM_GETITEMSTATE, Row, LVIS_STATEIMAGEMASK) shr 12 - 1, Part(0, LVIR_ICON).Left,
+      True, Place);
   end;
 
   procedure Cell(const S: string; const R: TRect; Left, Right: Integer; Align: TAlignment);
@@ -2313,14 +2442,34 @@ var
 begin
   List := TListView(FControl);
   Item := List.Items[Row];
+  SelectObject(DC, List.Font.Handle);
+  if List.ViewStyle <> vsReport then
+  begin
+    Place := Part(0, LVIR_ICON);
+    CheckMark(Place);
+    if List.ViewStyle <> vsIcon then
+    begin
+      Image(LVSIL_SMALL, Item.ImageIndex, Place.Left, False, Place);
+      Cell(Item.Caption, Part(0, LVIR_LABEL), 2, 0, taLeftJustify);
+      Exit;
+    end;
+    if List.LargeImages <> nil then
+      Image(LVSIL_NORMAL, Item.ImageIndex, (Place.Left + Place.Right - List.LargeImages.Width) div 2, False, Place);
+    Place := Part(0, LVIR_LABEL);
+    S := Item.Caption;
+    SetBkMode(DC, TRANSPARENT);
+    SetTextColor(DC, ColorToRGB(RowColor(List)));
+    DrawText(DC, PChar(S), Length(S), Place, DT_CENTER or DT_WORDBREAK or DT_EDITCONTROL or DT_END_ELLIPSIS or
+      DT_NOPREFIX);
+    Exit;
+  end;
   if List.Enabled and Painter.OwnControls then Fill(DC, Part(0, LVIR_BOUNDS), List.Color);
   if List.Enabled and Selected then Painter.Row(DC, Part(0, LVIR_BOUNDS), List.Color, RowColor(List))
   else if List.Enabled and Hot then Painter.Box(DC, Part(0, LVIR_BOUNDS), False, List.Color);
-  with Part(0, LVIR_BOUNDS) do DrawColumns(DC, Top, Bottom);
-  Image(LVSIL_STATE, List.Perform(LVM_GETITEMSTATE, Row, LVIS_STATEIMAGEMASK) shr 12 - 1, Part(0, LVIR_ICON).Left,
-    True);
-  Image(LVSIL_SMALL, Item.ImageIndex, Part(0, LVIR_ICON).Left, False);
-  SelectObject(DC, List.Font.Handle);
+  Place := Part(0, LVIR_BOUNDS);
+  DrawColumns(DC, Place.Top, Place.Bottom);
+  CheckMark(Place);
+  Image(LVSIL_SMALL, Item.ImageIndex, Part(0, LVIR_ICON).Left, False, Place);
   Cell(Item.Caption, Part(0, LVIR_LABEL), 2, 2, taLeftJustify);
   for I := 1 to List.Columns.Count - 1 do
   begin
@@ -2331,7 +2480,7 @@ begin
       S := Item.SubItems[I - 1];
       if Item.SubItemImages[I - 1] >= 0 then
       begin
-        Image(LVSIL_SMALL, Item.SubItemImages[I - 1], Part(I, LVIR_ICON).Left, False);
+        Image(LVSIL_SMALL, Item.SubItemImages[I - 1], Part(I, LVIR_ICON).Left, False, Place);
         if List.SmallImages <> nil then Inc(Left, List.SmallImages.Width);
       end;
     end;
@@ -2352,7 +2501,7 @@ var
   Head: HWND;
   CD: PNMCustomDraw;
   R: TRect;
-  Ground: TColor;
+  Ground, Ink: TColor;
   Item: THDItem;
   Images: HIMAGELIST;
   I, W, H, Last: Integer;
@@ -2403,9 +2552,10 @@ begin
             clGrayText, False);
           Dec(R.Right, SignRoom);
         end;
+        if List.Enabled then Ink := clWindowText else Ink := Painter.GrayColor;
         SelectObject(CD^.hdc, List.Font.Handle);
         Text(CD^.hdc, List.Columns[I].Caption, R, Aligns[List.Columns[I].Alignment] or DT_NOPREFIX or DT_END_ELLIPSIS,
-          clWindowText);
+          Ink);
         Message.Result := CDRF_SKIPDEFAULT;
       end;
     CDDS_POSTPAINT:
@@ -2422,8 +2572,10 @@ begin
 end;
 
 // the selected row and a disabled list's rows are drawn here: a theme's own selection stays, whatever the state a
-// custom draw gives back
+// custom draw gives back, and Windows draws a disabled list on its own light grey, in a dark theme too
 procedure TListViewHook.WndProc(var Message: TMessage);
+const
+  HasGroups = LVM_FIRST + 175;      // LVM_ISGROUPVIEWENABLED
 var
   List: TListView;
   CD: PNMLVCustomDraw;
@@ -2441,11 +2593,13 @@ begin
   case CD^.nmcd.dwDrawStage of
     CDDS_PREPAINT:
       begin
-        FDrawn := (Message.Result = CDRF_DODEFAULT) and (List.ViewStyle = vsReport) and List.RowSelect;
+        if not List.Enabled then Fill(CD^.nmcd.hdc, List.ClientRect, PaneColor(List));
+        FDrawn := (Message.Result = CDRF_DODEFAULT) and ((List.ViewStyle = vsReport) and List.RowSelect or
+          not List.Enabled and (List.Perform(HasGroups, 0, 0) = 0));
         if FDrawn then Message.Result := CDRF_NOTIFYITEMDRAW or CDRF_NOTIFYPOSTPAINT;
       end;
     CDDS_POSTPAINT:
-      if FDrawn and Painter.OwnControls then
+      if FDrawn and Painter.OwnControls and (List.ViewStyle = vsReport) then
       begin
         // under the last row the lines between the columns alone
         Empty := List.ClientRect;
@@ -2459,7 +2613,7 @@ begin
         end;
         if Empty.Top < Empty.Bottom then
         begin
-          Fill(CD^.nmcd.hdc, Empty, List.Color);
+          Fill(CD^.nmcd.hdc, Empty, PaneColor(List));
           DrawColumns(CD^.nmcd.hdc, Empty.Top, Empty.Bottom);
         end;
       end;
@@ -2475,7 +2629,9 @@ begin
           DrawRow(CD^.nmcd.hdc, Row, Selected, List.HotTrack and (CD^.nmcd.uItemState and CDIS_HOT <> 0));
           Message.Result := CDRF_SKIPDEFAULT;
         end;
-      end;
+      end
+      else if not List.Enabled then
+        CD^.clrTextBk := ColorToRGB(PaneColor(List));
   end;
 end;
 
@@ -2540,7 +2696,7 @@ var
   Item: HTREEITEM;
 begin
   inherited WndProc(Message);
-  if not Painter.OwnControls or not IsCustomDraw(Message) then Exit;
+  if not IsCustomDraw(Message) or FControl.Enabled and not Painter.OwnControls then Exit;
   Tree := TTreeViewAccess(FControl);
   CD := PNMCustomDraw(TWMNotify(Message).NMHdr);
   case CD^.dwDrawStage of
@@ -2548,6 +2704,12 @@ begin
       if Message.Result = CDRF_DODEFAULT then Message.Result := CDRF_NOTIFYITEMDRAW;
     CDDS_ITEMPREPAINT:
       begin
+        if not Tree.Enabled then
+        begin
+          // the VCL has the texts on its Color
+          PNMTVCustomDraw(CD)^.clrTextBk := ColorToRGB(PaneColor(Tree));
+          Exit;
+        end;
         Item := HTREEITEM(CD^.dwItemSpec);
         if (Message.Result <> CDRF_DODEFAULT) or IsRectEmpty(CD^.rc) or
           (Tree.Perform(TVM_GETITEMSTATE, WPARAM(Item), TVIS_SELECTED) and TVIS_SELECTED = 0) or
@@ -2558,6 +2720,73 @@ begin
         Message.Result := CDRF_SKIPDEFAULT;
       end;
   end;
+end;
+
+{ TRichHook }
+
+function TRichHook.Own: Boolean;
+begin
+  Result := Painter.OwnControls and not FControl.Enabled and not LightNow;
+end;
+
+procedure TRichHook.WndProc(var Message: TMessage);
+begin
+  if not Own then FOldProc(Message)
+  else if Message.Msg <> WM_ENABLE then
+    {$IFDEF UNICODE}
+    inherited WndProc(Message);
+    {$ELSE}
+    if Message.Msg = WM_PAINT then PaintFainter(Message) else FOldProc(Message);
+    {$ENDIF}
+  if Message.Msg = CM_ENABLEDCHANGED then FControl.Invalidate;
+end;
+
+{$IFNDEF UNICODE}
+// Delphi 7's older rich edit paints on its window alone: what it has painted there is changed after that, and no more,
+// as the rest is fainter already
+procedure TRichHook.PaintFainter(var Message: TMessage);
+var
+  Wnd: HWND;
+  Region: HRGN;
+  DC: HDC;
+  B: TBuffer;
+begin
+  Wnd := TWinControl(FControl).Handle;
+  Region := CreateRectRgn(0, 0, 0, 0);
+  GetUpdateRgn(Wnd, Region, False);
+  FOldProc(Message);
+  DC := GetDC(Wnd);
+  SelectClipRgn(DC, Region);
+  B := BeginBuffer(DC, FControl.ClientRect);
+  BitBlt(B.DC, 0, 0, B.R.Right, B.R.Bottom, DC, 0, 0, SRCCOPY);
+  Finish(B);
+  EndBuffer(B);
+  ReleaseDC(Wnd, DC);
+  DeleteObject(Region);
+end;
+
+procedure TRichHook.Paint(DC: HDC);
+begin
+end;
+{$ELSE}
+procedure TRichHook.Paint(DC: HDC);
+var
+  Wnd: HWND;
+begin
+  Wnd := TWinControl(FControl).Handle;
+  if FTold <> Wnd then
+  begin
+    // one made disabled knows it by its style
+    FTold := Wnd;
+    SendOld(1, WM_ENABLE);
+  end;
+  PaintOld(DC, TControlAccess(FControl).Color, WM_PRINTCLIENT);
+end;
+{$ENDIF}
+
+procedure TRichHook.Finish(const B: TBuffer);
+begin
+  with TControlAccess(FControl) do ChangeGround(B, B.R, Color, Color, Opacity[True]);
 end;
 
 { TGridHook }
@@ -2609,6 +2838,21 @@ var
     Fill(DC, Rect(R.Left, R.Bottom, R.Right + 1, R.Bottom + 1), Under);
   end;
 
+  // a chosen cell as the others are
+  procedure Plain;
+  var
+    R: TRect;
+  begin
+    R := Grid.BoxRect(Col, Row, Col, Row);
+    Grid.Canvas.Handle := DC;
+    Grid.Canvas.Font := Grid.Font;
+    Grid.Canvas.Brush.Color := Grid.Color;
+    if Grid.DefaultDrawing then Grid.Canvas.FillRect(R);
+    Grid.DrawCell(Col, Row, R, []);
+    Grid.Canvas.Handle := 0;
+    SelectObject(DC, Grid.Font.Handle);
+  end;
+
 begin
   Grid := TGridAccess(FControl);
   PaintOld(DC, TControlAccess(FControl).Color);
@@ -2616,8 +2860,20 @@ begin
   for Col := Grid.LeftCol to Min(Grid.LeftCol + Grid.VisibleColCount, Grid.ColCount - 1) do
   begin
     if Grid.FixedRows > 0 then Lines(0, True);
-    for Row := Grid.TopRow to Min(Grid.TopRow + Grid.VisibleRowCount, Grid.RowCount - 1) do Lines(Row, False);
+    for Row := Grid.TopRow to Min(Grid.TopRow + Grid.VisibleRowCount, Grid.RowCount - 1) do
+    begin
+      with Grid.Selection do
+        if not Grid.Enabled and (Col >= Left) and (Col <= Right) and (Row >= Top) and (Row <= Bottom) then Plain;
+      Lines(Row, False);
+    end;
   end;
+end;
+
+// the program can have drawn the cells: a disabled grid's are made fainter as they are
+procedure TGridHook.Finish(const B: TBuffer);
+begin
+  if not FControl.Enabled then
+    ChangeGround(B, B.R, TControlAccess(FControl).Color, PaneColor(FControl), Opacity[True]);
 end;
 
 { TStatusBarHook }
@@ -2865,8 +3121,7 @@ begin
   if S = '' then Exit;
   SelectObject(DC, TControlAccess(Control).Font.Handle);
   SetBkMode(DC, TRANSPARENT);
-  if Control.Enabled then SetTextColor(DC, ColorToRGB(TControlAccess(Control).Font.Color))
-  else SetTextColor(DC, ColorToRGB(Painter.GrayOn(TControlAccess(Control.Parent).Color)));
+  SetTextColor(DC, ColorToRGB(CaptionColor(Control, TControlAccess(Control.Parent).Color)));
   Flags := CaptionFlags(Control) and not DT_CENTER;
   if Style and BS_MULTILINE <> 0 then Flags := Flags or DT_WORDBREAK else Flags := Flags or DT_SINGLELINE;
   R := Place;
@@ -2878,6 +3133,41 @@ begin
     InflateRect(R, 2, 1);
     FocusLine(DC, R);
   end;
+end;
+
+{ TStaticHook }
+
+procedure TStaticHook.WndProc(var Message: TMessage);
+begin
+  if Painter.OwnControls then inherited WndProc(Message) else FOldProc(Message);
+  // Windows draws it at once
+  if Painter.OwnControls and ((Message.Msg = WM_SETTEXT) or (Message.Msg = WM_ENABLE)) then FControl.Invalidate;
+end;
+
+procedure TStaticHook.Paint(DC: HDC);
+const
+  Mirrored: array[TAlignment] of TAlignment = (taRightJustify, taLeftJustify, taCenter);
+var
+  Control: TStaticText;
+  Ground: TColor;
+  Align: TAlignment;
+  Flags: Cardinal;
+  R: TRect;
+  S: string;
+begin
+  Control := TStaticText(FControl);
+  if Control.Transparent then Ground := TControlAccess(Control.Parent).Color else Ground := Control.Color;
+  R := Control.ClientRect;
+  Fill(DC, R, Ground);
+  Align := Control.Alignment;
+  if Control.UseRightToLeftAlignment then Align := Mirrored[Align];
+  Flags := CaptionFlags(Control) and not DT_CENTER or Aligns[Align] or DT_WORDBREAK or DT_EXPANDTABS;
+  if not Control.ShowAccelChar then Flags := Flags or DT_NOPREFIX;
+  SelectObject(DC, Control.Font.Handle);
+  SetBkMode(DC, TRANSPARENT);
+  SetTextColor(DC, ColorToRGB(CaptionColor(Control, Ground)));
+  S := Control.Caption;
+  DrawText(DC, PChar(S), Length(S), R, Control.DrawTextBiDiModeFlags(Flags));
 end;
 
 { TPageHook }
@@ -2927,8 +3217,7 @@ begin
           // on white panes the channel stays Windows' own, as in System
           if (CD^.dwItemSpec = TBCD_CHANNEL) and Painter.FWhite then Exit;
           if CD^.dwItemSpec = TBCD_CHANNEL then FillBox(CD^.hdc, CD^.rc, Painter.BarColor, Painter.FrameColor)
-          else if FControl.Enabled then Fill(CD^.hdc, CD^.rc, Painter.Accent)
-          else Fill(CD^.hdc, CD^.rc, clBtnShadow);
+          else Fill(CD^.hdc, CD^.rc, ValueColor(FControl));
           Message.Result := CDRF_SKIPDEFAULT;
         end;
     end;
@@ -2953,8 +3242,11 @@ end;
 
 // Windows' blue and green are changed only where no text is: ClearType's edges have colours too
 procedure TTintedHook.Change(Row: PPixels; Count: Integer);
+var
+  Accent: TColor;
 begin
-  TintPixels(Row, Count, True, FControl is TProgressBar);
+  if FControl is TProgressBar then Accent := ValueColor(FControl) else Accent := clNone;
+  TintPixels(Row, Count, True, Accent);
 end;
 
 function TTintedHook.Empty: TColor;
@@ -2989,8 +3281,8 @@ var
 begin
   GdiFlush;                    // the pixels are there
   for Y := 0 to B.R.Bottom - B.R.Top - 1 do Change(RowOf(B, Y), B.R.Right - B.R.Left);
-  if not HasEdge then Exit;
   SelectClipRgn(B.DC, 0);      // Windows leaves that of a combo box's field, when the program draws it
+  if not HasEdge then Exit;
   Control := TWinControl(FControl);
   FActive := IsActive;
   // the frame of an edit field, whose corners go on with what is inside
@@ -3006,6 +3298,7 @@ begin
   inherited WndProc(Message);
   if (Message.Msg = CM_FOCUSCHANGED) and HasEdge and TWinControl(FControl).HandleAllocated then
     if IsActive <> FActive then FControl.Invalidate;
+  if Message.Msg = CM_ENABLEDCHANGED then FControl.Invalidate;
 end;
 
 { TComboHook }
@@ -3070,6 +3363,10 @@ begin
     M.LParam := LPARAM(@FField);
     FField.hDC := B.DC;
     FOldProc(M);
+    {$IFNDEF UNICODE}
+    // RAD Studio's VCL has given the program a grey font
+    if not Combo.Enabled then ChangeGround(B, FField.rcItem, Combo.Color, Combo.Color, Opacity[True]);
+    {$ENDIF}
     Exit;
   end;
   if (Combo.Style <> csDropDownList) or not ReadCombo(Combo, Info) then Exit;
@@ -3271,6 +3568,12 @@ begin
   Info.xyThumbBottom := Moved(Info.xyThumbBottom);
 end;
 
+// what the bars lie on
+function TBarCovers.Ground: TColor;
+begin
+  if FControl is TScrollBar then Result := TControlAccess(FControl.Parent).Color else Result := GroundOf(FControl);
+end;
+
 // where the control has the bar Kind (not the corner) now, False without one that is seen
 function TBarCovers.Find(Kind: TBarKind; Style: Longint; out Info: TScrollBarInfo): Boolean;
 const
@@ -3311,6 +3614,9 @@ begin
   // most controls have no bar, and this comes with each of their paintings
   if not FSeen and (Style and (WS_VSCROLL or WS_HSCROLL) = 0) and not (FControl is TScrollBar) then Exit;
   FFollowing := True;
+  // painted again on another ground
+  if Ground <> FGround then Raised := True;
+  FGround := Ground;
   try
     for Kind := dbVertical to dbHorizontal do Has[Kind] := (Style and WS_VISIBLE <> 0) and Find(Kind, Style, Now[Kind]);
     Has[dbCorner] := Has[dbVertical] and Has[dbHorizontal];
@@ -3383,7 +3689,7 @@ const
 var
   B: TBuffer;
   R, Thumb, First, Last: TRect;
-  Ground, Track, Ink: TColor;
+  Track, Ink: TColor;
   Off: Boolean;
   Dpi, Wide: Integer;
 
@@ -3400,7 +3706,6 @@ var
 begin
   R := Info.rcScrollBar;
   OffsetRect(R, -R.Left, -R.Top);
-  if FControl is TScrollBar then Ground := TControlAccess(FControl.Parent).Color else Ground := GroundOf(FControl);
   Track := Inked(Ground, BarTrackShade);
   Dpi := ThemeUi_DpiOf(Window);
   Wide := ThemeUi_AtDpi(BarThumb, Dpi);
@@ -3527,7 +3832,8 @@ begin
       Follow(PWindowPos(Message.LParam)^.flags and SWP_NOZORDER = 0);
     // whatever can have moved a thumb, or shown or taken away a bar
     WM_PAINT, WM_NCPAINT, WM_SIZE, WM_VSCROLL, WM_HSCROLL, WM_MOUSEWHEEL, WM_KEYDOWN, WM_CHAR, WM_STYLECHANGED,
-      WM_ENABLE, CN_VSCROLL, CN_HSCROLL, SBM_SETSCROLLINFO, SBM_SETPOS, CM_SHOWINGCHANGED, CM_COLORCHANGED: Follow;
+      WM_ENABLE, CN_VSCROLL, CN_HSCROLL, SBM_SETSCROLLINFO, SBM_SETPOS, CM_SHOWINGCHANGED, CM_COLORCHANGED,
+      CM_ENABLEDCHANGED: Follow;
   end;
 end;
 
@@ -3902,18 +4208,61 @@ begin
   Fill(DC, R, Painter.LineColor(TControlAccess(FControl.Parent).Color));
 end;
 
+{ TCaptionHook }
+
+// Message, of painting, with other system colours meanwhile, clNone for one that stays: Ink for a text; Light and Shade
+// for a disabled one, which the VCL draws in both, in the light one 1 px lower and further right. That one is not seen
+// in the ground's colour
+procedure TCaptionHook.PaintIn(var Message: TMessage; Ink, Light, Shade: TColor);
+const
+  Indexes: array[0..3] of Integer = (COLOR_BTNTEXT, COLOR_WINDOWTEXT, COLOR_BTNHIGHLIGHT, COLOR_BTNSHADOW);
+var
+  Kept, Colors: array[0..3] of TColor;
+  I: Integer;
+begin
+  Colors[0] := Ink;
+  Colors[1] := Ink;
+  Colors[2] := Light;
+  Colors[3] := Shade;
+  for I := 0 to High(Indexes) do
+  begin
+    if Colors[I] <> clNone then Colors[I] := ColorToRGB(Colors[I]);
+    Kept[I] := SysColors[Indexes[I]];
+  end;
+  for I := 0 to High(Indexes) do
+    if Colors[I] <> clNone then SysColors[Indexes[I]] := Colors[I];
+  try
+    inherited WndProc(Message);
+  finally
+    for I := 0 to High(Indexes) do SysColors[Indexes[I]] := Kept[I];
+  end;
+end;
+
+{ TLabelHook }
+
+procedure TLabelHook.WndProc(var Message: TMessage);
+var
+  Ground: TColor;
+begin
+  if (Message.Msg <> WM_PAINT) or not Painter.OwnControls or FControl.Enabled or (FControl.Parent = nil) then
+  begin
+    inherited WndProc(Message);
+    Exit;
+  end;
+  if TLabel(FControl).Transparent then Ground := TControlAccess(FControl.Parent).Color
+  else Ground := TControlAccess(FControl).Color;
+  PaintIn(Message, clNone, Ground, Painter.GrayOn(Ground));
+end;
+
 { TOwnButtonHook }
 
-// The default button's text is in the ink for the accent colour: the VCL draws it in the system's colour for it, which
-// is another one meanwhile
+// the default button's text is in the ink for the accent colour
 procedure TOwnButtonHook.WndProc(var Message: TMessage);
 const
-  Inks: array[0..1] of Integer = (COLOR_BTNTEXT, COLOR_WINDOWTEXT);
+  Disabled = 4;                // PBS_DISABLED
 var
   Before: TControl;
-  Kept: array[0..1] of TColor;
-  Own: Boolean;
-  I: Integer;
+  Ink, Light, Shade, Outside, Edge: TColor;
 begin
   if not Painter.OwnControls or (FControl.Parent = nil) or
     (Message.Msg <> WM_PAINT) and (Message.Msg <> CN_DRAWITEM) then
@@ -3923,17 +4272,21 @@ begin
   end;
   Before := OwnButton;
   OwnButton := FControl;
-  Own := (FControl is TBitBtn) and TBitBtn(FControl).Default and FControl.Enabled;
-  for I := 0 to 1 do
+  Ink := clNone;
+  Light := clNone;
+  Shade := clNone;
+  if not FControl.Enabled then
   begin
-    Kept[I] := SysColors[Inks[I]];
-    if Own then SysColors[Inks[I]] := InkOn(Painter.Accent);
-  end;
+    PartButtonColors(Disabled, Outside, Light, Edge, Shade);
+    // one without a box
+    if (FControl is TSpeedButton) and TSpeedButton(FControl).Flat then Light := Outside;
+  end
+  else if (FControl is TBitBtn) and TBitBtn(FControl).Default then
+    Ink := InkOn(Painter.Accent);
   try
-    inherited WndProc(Message);
+    PaintIn(Message, Ink, Light, Shade);
   finally
     OwnButton := Before;
-    for I := 0 to 1 do SysColors[Inks[I]] := Kept[I];
   end;
 end;
 
@@ -4075,10 +4428,15 @@ begin
 end;
 
 const
-  Hooks: array[0..17] of record
+  Hooks: array[0..24] of record
     Control: TControlClass;
     Hook: TThemeHookClass;
   end = (
+    (Control: TCustomListBox; Hook: TPaneHook),
+    (Control: TCustomListView; Hook: TPaneHook),
+    (Control: TCustomTreeView; Hook: TPaneHook),
+    (Control: TCustomGrid; Hook: TPaneHook),
+    (Control: TCustomRichEdit; Hook: TRichHook),
     (Control: TToolBar; Hook: TToolBarHook),
     (Control: TListBox; Hook: TListBoxHook),
     (Control: TCheckListBox; Hook: TListBoxHook),
@@ -4094,6 +4452,8 @@ const
     (Control: TButton; Hook: TButtonHook),
     (Control: TBitBtn; Hook: TOwnButtonHook),
     (Control: TSpeedButton; Hook: TOwnButtonHook),
+    (Control: TCustomLabel; Hook: TLabelHook),
+    (Control: TCustomStaticText; Hook: TStaticHook),
     (Control: TCustomPanel; Hook: TPanelHook),
     (Control: TCustomPanel; Hook: TPanelEdgeHook),
     (Control: TBevel; Hook: TBevelHook));
@@ -4162,6 +4522,7 @@ begin
       if ParentColor then Color := clBtnFace;
       Color := ColorToRGB(Color);
       Font.Color := ColorToRGB(Font.Color);
+      if not Enabled then Perform(CM_COLORCHANGED, 0, 0);   // its own ground again: see TPaneHook
       LightNow := False;
     end
   {$IFDEF UNICODE}
@@ -6535,9 +6896,9 @@ begin
   Result := RGB(Tints[0, GetRValue(Color)], Tints[1, GetGValue(Color)], Tints[2, GetBValue(Color)]);
 end;
 
-// Count pixels in the theme's colours; Accents: strong colours, Windows' blue and green, become the accent colour.
+// Count pixels in the theme's colours; strong ones, Windows' blue and green, become Accent, with clNone as the others.
 // Opaque: they have no opacity of their own, else their colours are multiplied by it
-procedure TintPixels(Bits: PPixels; Count: Integer; Opaque, Accents: Boolean);
+procedure TintPixels(Bits: PPixels; Count: Integer; Opaque: Boolean; Accent: TColor);
 const
   Strong = 60;                 // how far a colour's channels lie apart
   Full: array[Boolean] of Integer = ($CB, $F7);   // the brightest channel of Windows' green, of its blue (True)
@@ -6554,7 +6915,7 @@ var
     if Opaque then A := 255 else A := Pixel shr 24;
     if A = 0 then Exit;
     Span(Pixel, Low, High);
-    Strongly := Accents and ((High - Low) * 255 >= Strong * A);
+    Strongly := (Accent <> clNone) and ((High - Low) * 255 >= Strong * A);
     // a darker blue, of what is pressed, is a darker accent colour
     Whole := Full[Integer(Pixel and $FF) = High];
     if not Painter.Dark then
@@ -6572,7 +6933,7 @@ var
     // red, green and blue, which a pixel has from the top on and a TColor from the bottom
     for K := 0 to 2 do
     begin
-      if Strongly then C := ((Painter.Accent shr (8 * K)) and $FF) * High div Whole
+      if Strongly then C := ((Accent shr (8 * K)) and $FF) * High div Whole
       else C := Tints[K, Min(255, Integer((Pixel shr (16 - 8 * K)) and $FF) * 255 div A)];
       Result := Result or Cardinal(C * A div 255) shl (16 - 8 * K);
     end;
@@ -6728,7 +7089,7 @@ begin
     for Y := 0 to H - 1 do
     begin
       if Painter.Dark and IsData(Data, pcTask) then TurnPixels(RowOf(B, Y), W, False);   // opened in the light style
-      TintPixels(RowOf(B, Y), W, False, True);
+      TintPixels(RowOf(B, Y), W, False, Painter.Accent);
     end;
     EndBuffer(B, beMix);
   end
@@ -6738,6 +7099,17 @@ begin
     Result := Draw(DC, nil);
   end;
   RestoreDC(DC, Saved);
+end;
+
+const
+  TextProp = 3803;             // TMT_TEXTCOLOR
+
+// GetThemeColor: RAD Studio's VCL draws the caption of a disabled button in Windows' colour, the painter's here
+function PartColor(Data: HTHEME; Part, State, Prop: Integer; out Color: COLORREF): HRESULT; stdcall;
+begin
+  Result := S_OK;
+  if (OwnButton <> nil) and not OwnButton.Enabled and (Prop = TextProp) then Color := ColorToRGB(clBtnShadow)
+  else Result := WindowsPartColor(Data, Part, State, Prop, Color);
 end;
 
 // The images of List turned round, in the list's own bitmap; one with a light outline is for a dark ground and stays
@@ -7102,7 +7474,6 @@ end;
 // the colours of the dialog's own texts, asked for before any of its windows is there
 function TaskThemeColor(Data: HTHEME; Part, State, Prop: Integer; out Color: COLORREF): HRESULT; stdcall;
 const
-  TextProp = 3803;             // TMT_TEXTCOLOR
   Instruction = 2;             // TDLG_MAININSTRUCTIONPANE
 var
   Light: Boolean;
@@ -7133,6 +7504,8 @@ begin
   if Assigned(WindowsThemeData) then UxTheme.OpenThemeData := ThemeData;
   @WindowsDrawPart := @UxTheme.DrawThemeBackground;
   if Assigned(WindowsDrawPart) then UxTheme.DrawThemeBackground := DrawPart;
+  @WindowsPartColor := @UxTheme.GetThemeColor;
+  if Assigned(WindowsPartColor) then @UxTheme.GetThemeColor := @PartColor;
   {$IFNDEF UNICODE} ThemeServices.UpdateThemes; {$ENDIF}
 end;
 

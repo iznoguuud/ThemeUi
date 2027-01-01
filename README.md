@@ -106,6 +106,7 @@ One with the name of a theme there is takes that one's place; *System* stays as 
 - **Lists, trees, grids, memos and framed panels**: a rounded frame that shows the focus, and the theme's selected row.
 - **Edit fields, combo boxes and date fields** with the same frame, and a combo box's open list with the same rows.
 - **Check boxes, radio buttons, sliders and progress bars** in the theme's accent colour, not in the one Windows has; the marks of check lists and list views too.
+- **What is disabled**: lists, trees and grids on a darker or greyer ground with grey texts and no selected row, fields and memos with grey texts, also where the program draws the rows or cells itself (the rows of a list view it draws keep its colours).
 - **Scroll bars**, those of a combo box's list too, **spin buttons, the header of a list view and what is selected** in the theme's colours.
 
 ![A dialog in the theme Juicy Plum](.screenshots/dialog.png)
