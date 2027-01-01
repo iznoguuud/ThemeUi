@@ -150,7 +150,7 @@ type
     ImageList1: TImageList;
     ImageListDisabled: TImageList;
     OpenDialog1: TOpenDialog;
-    miThemes: TMenuItem;
+    pmThemes: TPopupMenu;
     procedure FormCreate(Sender: TObject);
     procedure cbThemeChange(Sender: TObject);
     procedure chkTintClick(Sender: TObject);
@@ -162,6 +162,7 @@ type
     procedure miExitClick(Sender: TObject);
     procedure miAboutClick(Sender: TObject);
   private
+    procedure AddCaptionButtons;
     procedure ShowTint(Value: Boolean);
     procedure StartAgain;
     procedure ApplyTheme(const Theme: string; Options: TThemeOptions; RequiresRestart: Boolean);
@@ -197,7 +198,8 @@ var
   Node: TTreeNode;
   I, J: Integer;
 begin
-  ThemeUi_FillMenu(miThemes, ApplyTheme);
+  ThemeUi_FillMenu(pmThemes.Items, ApplyTheme);
+  AddCaptionButtons;
   ThemeUi_GetThemes(cbTheme.Items);
   cbTheme.ItemIndex := cbTheme.Items.IndexOf(Painter.Theme);
   ShowTint(IsOn('tint'));
@@ -240,6 +242,28 @@ begin
   end;
   fraEnabled.Fill(ImageList1, False);
   fraDisabled.Fill(ImageList1, True);
+end;
+
+// On the title bar, from the right: two signs, a text and a box with the theme in use, which drops the menu of all
+procedure TfrmMain.AddCaptionButtons;
+
+  function Add(const Text: string; OnClick: TNotifyEvent): TThemeUiCaptionButton;
+  begin
+    Result := TThemeUiCaptionButton.Create(Self);
+    Result.Caption := Text;
+    Result.OnClick := OnClick;
+  end;
+
+begin
+  Add('About', miAboutClick).Glyph := WideChar($E897);
+  Add('Dialog', btnDialogClick).Glyph := WideChar($E713);
+  Add('Message', btnMessageClick);
+  with Add(Painter.Theme, nil) do
+  begin
+    Menu := pmThemes;
+    DropArrow := True;
+    MinWidth := 7;
+  end;
 end;
 
 // the check box is set, not clicked

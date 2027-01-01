@@ -33,7 +33,7 @@ end.
 
 That is all: every form of the program has the theme, and so have the VCL's own forms.
 
-Without a call of `ThemeUi_UseTheme` nothing is hooked, drawn or changed: the program is as without the unit. So a setting that switches the themes off only has to leave out the call.
+Without a call of `ThemeUi_UseTheme` nothing is hooked, drawn or changed: the program is as without the unit, but for the [buttons](#buttons-on-the-title-bar) you put on a title bar yourself. So a setting that switches the themes off only has to leave out the call.
 
 A theme needs a manifest for Windows' common controls 6 (*Enable runtime themes* in RAD Studio's project options).
 
@@ -99,6 +99,7 @@ One with the name of a theme there is takes that one's place; *System* stays as 
 ## What it does
 
 - **Window**: a form with a menu has the menu bar in its title bar, as Visual Studio has, with the program's icon and the name of the document. A dialog has its caption in large letters on its own ground.
+- **Buttons on the title bar**, if you add some: [a sign, a text or a menu](#buttons-on-the-title-bar) beside Windows' own, on a dialog too.
 - **Message boxes**: those of `MessageDlg`, `ShowMessage` and `TTaskDialog`, in Windows' own layout with the theme's panels, texts and buttons, and those of `MessageBox` and `Application.MessageBox`, which look the same.
 - **Menus**: every main and popup menu, with images, shortcuts, check marks, rounded corners and a soft shadow.
 - **Tool bars, status bars, tabs, push buttons and group boxes** in the theme's shapes and colours, `TBitBtn` and `TSpeedButton` too.
@@ -144,6 +145,7 @@ In the dark themes also:
 | `ThemeUi_SetCaptions(Value)` | `False`: dialogs keep Windows' title bar instead of the large caption |
 | `ThemeUi_SetBorder(Value)` | `False`: in the themes with colours windows, dialogs and message boxes have no line round them. Without this call they have the one Windows 11 draws, in Windows' colours for an active window and one that is not. For the windows there already too |
 | `ThemeUi_Exclude([Classes])` | Controls of these classes, and those in them, keep Windows' own colours in a dark or a tinted theme |
+| `TThemeUiCaptionButton` | The class of [a button on a form's title bar](#buttons-on-the-title-bar). Needs no theme |
 | `ThemeUi_DpiOf(Wnd)` | The DPI Windows lays out a window for: [a control that draws itself](#a-control-that-draws-itself-at-every-dpi) goes by it. Needs no theme |
 | `ThemeUi_AtDpi(Size, Dpi)` | A size in pixels at 96 dpi, at another DPI |
 
@@ -190,6 +192,89 @@ end;
 
 The method gets the theme and all settings as they are with the choice. `RequiresRestart` is `True` for a theme and for the tint; the message boxes and the border have changed already. The theme in use calls it too, without a restart, so that one saved for the next start can be taken back. In *System*, which has neither themed message boxes nor a border of its own, these two are disabled. Items `miThemes` has already stay under the themes. The colours are drawn while a theme is in use.
 
+### Buttons on the title bar
+
+A `TThemeUiCaptionButton` is a button of your own on a form's title bar, left of *minimize*, *maximize* and *close*. It looks and works as those do, in every theme and without one: in the title row, on a dialog's caption and on Windows' own title bar.
+
+![A button on the title bar with the menu of the themes](.screenshots/caption-buttons.png)
+
+Make it with the form, which frees it. The first one is beside Windows' buttons, each further one left of it:
+
+```pascal
+procedure TfrmMain.FormCreate(Sender: TObject);
+begin
+  ThemeUi_FillMenu(pmThemes.Items, ApplyTheme);     // pmThemes: a TPopupMenu of the form
+  with TThemeUiCaptionButton.Create(Self) do        // a sign
+  begin
+    Caption := 'Settings';                          // for a Windows without the sign's font
+    Glyph := WideChar($E713);
+    OnClick := SettingsClick;
+  end;
+  with TThemeUiCaptionButton.Create(Self) do        // a text and an arrow, which open a menu
+  begin
+    Caption := 'Theme';
+    DropArrow := True;
+    Menu := pmThemes;
+  end;
+end;
+```
+
+| Property | |
+|---|---|
+| `Caption` | Its text. An `&` is not shown, as in any caption: write `&&` for one. It stays as you set it: for the name of the theme in use set it to `Painter.Theme` |
+| `EmptyText` | Shown in grey while `Caption` is empty |
+| `DropArrow` | `True`: an arrow right of the text |
+| `Glyph` | A sign of Windows' icon font [Segoe MDL2 Assets](https://learn.microsoft.com/windows/apps/design/style/segoe-ui-symbol-font), shown instead of the text and the arrow. Before Windows 10 the text is shown |
+| `OnClick`, `Action` | What a click does. An action gives the button its `Caption`, `Enabled` and `Visible` too |
+| `Menu` | A popup menu that a click opens under the button, instead of `OnClick` and `Action`. The method `DropDown` opens it from your code |
+| `Enabled` | `False`: grey, and a click does nothing |
+| `Visible` | `False`: not there, and the ones left of it move up |
+| `MinWidth`, `MaxWidth` | Limits of its width, in heights of its text; 0, as at first: none. A text that is too long ends in three dots |
+| `Order` | Its place: the lowest is beside Windows' buttons. 0 at first; those with the same one are in the order they were made |
+
+- While the title bar has no room for all of them beside the caption, the left ones go away. They come back with the room.
+- They have the size the window's DPI asks for, but on a dialog's large caption, which has one size at every DPI.
+- A popup menu has the theme when it is there before the form is shown first, as one from the form designer is.
+
+**A button that shows something else** is a class of your own with two methods: how wide it is, and what is drawn, in the colour `Ink` alone. `Changed` shows it anew. With a `Caption`, which is not shown then, its ink is that of the other buttons; without one it is grey.
+
+```pascal
+type
+  TLevelButton = class(TThemeUiCaptionButton)
+  private
+    FLevel: Integer;   // 0 to 100
+    procedure SetLevel(Value: Integer);
+  protected
+    function ContentWidth(DC: HDC; Dpi: Integer): Integer; override;
+    procedure DrawContent(DC: HDC; R: TRect; Ink: TColor; Dpi: Integer); override;
+  public
+    property Level: Integer read FLevel write SetLevel;
+  end;
+
+procedure TLevelButton.SetLevel(Value: Integer);
+begin
+  FLevel := Value;
+  Changed;
+end;
+
+function TLevelButton.ContentWidth(DC: HDC; Dpi: Integer): Integer;
+begin
+  Result := ThemeUi_AtDpi(70, Dpi);
+end;
+
+procedure TLevelButton.DrawContent(DC: HDC; R: TRect; Ink: TColor; Dpi: Integer);
+var
+  Brush: HBRUSH;
+begin
+  Brush := CreateSolidBrush(ColorToRGB(Ink));
+  InflateRect(R, -ThemeUi_AtDpi(8, Dpi), -ThemeUi_AtDpi(8, Dpi));
+  FrameRect(DC, R, Brush);
+  R.Right := R.Left + MulDiv(R.Right - R.Left, FLevel, 100);
+  FillRect(DC, R, Brush);
+  DeleteObject(Brush);
+end;
+```
+
 ### A control that is left out, or adapts itself
 
 A rich edit, a code editor or a chart can have colours of its own that do not fit. Name its class in the `.dpr`:
@@ -226,7 +311,7 @@ The DPI is Windows' own for that window, not the form's `PixelsPerInch`: Delphi 
 
 ## The demo
 
-`ThemeUiDemo.dpr` has the usual controls of the VCL on three pages, a fourth with one of each kind enabled and disabled side by side, a dialog, and a box on the tool bar with all themes, those of its folder `Themes` too (*Deep Ocean*); the menu *Themes* has them too, with the three settings of the tool bar. *Tinted panes* on the tool bar switches the tint of their panes, *Themed message boxes* the theme of the message boxes, at once: *Message...* opens one of `MessageDlg`, *Help > About* one of `Application.MessageBox`. *Window border* takes the line round the windows away, at once too. `ThemeUiDemo.exe "theme=Cool Breeze" tint=0` starts it in one, without the tint; `messages=0` leaves the message boxes to Windows, `border=0` leaves out the border.
+`ThemeUiDemo.dpr` has the usual controls of the VCL on three pages, a fourth with one of each kind enabled and disabled side by side, a dialog, and a box on the tool bar with all themes, those of its folder `Themes` too (*Deep Ocean*). The title bar has four buttons of its own: one with the menu of the themes and the three settings of the tool bar, *Message*, and signs for the dialog and the about box; the dialog has one too. *Tinted panes* on the tool bar switches the tint of their panes, *Themed message boxes* the theme of the message boxes, at once: *Message...* opens one of `MessageDlg`, *Help > About* one of `Application.MessageBox`. *Window border* takes the line round the windows away, at once too. `ThemeUiDemo.exe "theme=Cool Breeze" tint=0` starts it in one, without the tint; `messages=0` leaves the message boxes to Windows, `border=0` leaves out the border.
 
 ## Who is using it
 
