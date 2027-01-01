@@ -22,6 +22,7 @@ uses
   ComCtrls,
   ThemeUi in 'ThemeUi.pas',
   ThemeUiDemo_frmMain in 'ThemeUiDemo_frmMain.pas' {frmMain},
+  ThemeUiDemo_fraControls in 'ThemeUiDemo_fraControls.pas' {fraControls: TFrame},
   ThemeUiDemo_frmDialog in 'ThemeUiDemo_frmDialog.pas' {frmDialog};
 
 {$R *.res}

@@ -933,6 +933,38 @@ object frmMain: TfrmMain
           TabOrder = 2
         end
       end
+      object tsDisabled: TTabSheet
+        Caption = 'Disabled'
+        ImageIndex = 3
+        object lblEnabled: TLabel
+          Left = 12
+          Top = 8
+          Width = 38
+          Height = 13
+          Caption = 'Enabled'
+        end
+        object lblDisabled: TLabel
+          Left = 375
+          Top = 8
+          Width = 40
+          Height = 13
+          Caption = 'Disabled'
+        end
+        inline fraEnabled: TfraControls
+          Left = 0
+          Top = 26
+          Width = 363
+          Height = 521
+          TabOrder = 0
+        end
+        inline fraDisabled: TfraControls
+          Left = 363
+          Top = 26
+          Width = 363
+          Height = 521
+          TabOrder = 1
+        end
+      end
     end
   end
   object StatusBar1: TStatusBar

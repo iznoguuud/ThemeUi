@@ -14,14 +14,11 @@ interface
 
 uses
   Windows, Messages, SysUtils, {$IFDEF UNICODE} UITypes, {$ENDIF} Classes, Graphics, Controls, Forms, Dialogs,
-  Menus, ImgList, StdCtrls, ExtCtrls, ComCtrls, ToolWin, Buttons, Grids, CheckLst, ThemeUi;
+  Menus, ImgList, StdCtrls, ExtCtrls, ComCtrls, ToolWin, Buttons, Grids, CheckLst, ThemeUi,
+  ThemeUiDemo_fraControls;
 
 type
-  // One that takes the colours of the theme itself, although its class is excluded: with a Tag of 1
-  TRichEdit = class(ComCtrls.TRichEdit)
-  private
-    procedure WMSysColorChange(var Message: TMessage); message WM_SYSCOLORCHANGE;
-  end;
+  TRichEdit = ThemeUiDemo_fraControls.TRichEdit;
 
   TfrmMain = class(TForm)
     ToolBar1: TToolBar;
@@ -116,6 +113,11 @@ type
     RichEdit1: TRichEdit;
     lblAdapts: TLabel;
     RichEdit2: TRichEdit;
+    tsDisabled: TTabSheet;
+    lblEnabled: TLabel;
+    lblDisabled: TLabel;
+    fraEnabled: TfraControls;
+    fraDisabled: TfraControls;
     StatusBar1: TStatusBar;
     MainMenu1: TMainMenu;
     miFile: TMenuItem;
@@ -185,20 +187,6 @@ begin
   Result := ThemeUi_Param(Name) <> '0';
 end;
 
-{ TRichEdit }
-
-// The system colours are the theme's now. A text in clWindowText would be black: the control asks Windows itself
-procedure TRichEdit.WMSysColorChange(var Message: TMessage);
-begin
-  inherited;
-  if Tag <> 1 then Exit;
-  Perform(CM_COLORCHANGED, 0, 0);
-  SelectAll;
-  SelAttributes.Color := ColorToRGB(clWindowText);
-  SelLength := 0;
-  Message.Result := 1;
-end;
-
 { TfrmMain }
 
 // The lists' contents; all else is in the form file
@@ -251,6 +239,8 @@ begin
     StringGrid1.Cells[1, I] := IntToStr(I);
     StringGrid1.Cells[2, I] := Format('1:2%d.50', [I mod 10]);
   end;
+  fraEnabled.Fill(ImageList1, False);
+  fraDisabled.Fill(ImageList1, True);
 end;
 
 // the check box is set, not clicked
