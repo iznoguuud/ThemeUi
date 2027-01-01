@@ -1069,7 +1069,6 @@ object frmMain: TfrmMain
     end
     object miHelp: TMenuItem
       Caption = '&Help'
-      GroupIndex = 1
       object miContents: TMenuItem
         Caption = '&Contents'
         ImageIndex = 5

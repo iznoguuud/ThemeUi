@@ -289,7 +289,7 @@ type
     FGlyph: WideChar;
     FEmptyText: string;
     FPlace: TRect;                           // from the window's corner, empty while it has none
-    FOpen: Boolean;                          // its menu is
+    FFreed: ^Boolean;                        // while its menu is open: DropDown's, which the button's end is told by
     FClosedAt: Cardinal;                     // when that closed, 0 once the mouse was pressed after it
     FLevel: Integer;                         // how far the box under the mouse has faded in, to 255
     procedure SetOrder(Value: Integer);
@@ -301,7 +301,8 @@ type
     procedure SetEmptyText(const Value: string);
     function ShowsGlyph: Boolean;
     function ShownText: string;
-    function IsPale: Boolean;
+    function InkOn(Ground, Ink: TColor): TColor;
+    function IsOpen: Boolean;
     function TakesPress: Boolean;
   protected
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
@@ -875,6 +876,7 @@ var
   MonitorDpi: function(Monitor: THandle; Kind: Integer; out X, Y: UINT): HRESULT; stdcall;
   // of Windows 8.1, nil in an older one: LogicalToPhysicalPointForPerMonitorDPI
   ScreenPoint: function(Wnd: HWND; var P: TPoint): BOOL; stdcall;
+  WindowsBuild: DWORD;         // Windows' build number: 10240 is the first Windows 10
   LargeCaptions: Boolean = True;   // ThemeUi_SetCaptions'
   PanesTinted: Boolean = True;     // ThemeUi_SetTint's
   WindowBorder: Boolean = True;    // ThemeUi_SetBorder's
@@ -5079,6 +5081,8 @@ type
     FActive: Boolean;               // the title bar looks it
     FFadedAt: Cardinal;
     function Form: TCustomForm;
+    function Corner: TPoint;
+    function IsSeen: Boolean;
     function GetButton(Index: Integer): TThemeUiCaptionButton;
     function Arrange(const Room: TRect; Dpi: Integer): Integer;
     function HitAt(X, Y: Integer): Integer;
@@ -5182,11 +5186,23 @@ begin
   Result := @Shades[IsDark(Ground)];
 end;
 
+// of what is disabled on Ground
+function GrayInk(Ground: TColor): TColor;
+begin
+  Result := Inked(Ground, ShadeOn(Ground).Gray);
+end;
+
+// of a title's text on Ground, and of the buttons beside it
+function TitleInk(Ground: TColor; Active: Boolean): TColor;
+begin
+  Result := Inked(Ground, ShadeOn(Ground).Title[Active]);
+end;
+
 // a caption on Ground, in the themes with colours; grey while its control is disabled
 function CaptionColor(Control: TControl; Ground: TColor): TColor;
 begin
   if Control.Enabled then Result := TControlAccess(Control).Font.Color
-  else Result := Inked(Ground, ShadeOn(Ground).Gray);
+  else Result := GrayInk(Ground);
 end;
 
 // Ground under the mouse: darker, a dark one lighter
@@ -5651,7 +5667,7 @@ begin
   TextColor := Blend(MenuColor, Shade.Ink, Shade.Text);
   GrayColor := Blend(MenuColor, Shade.Ink, Shade.Gray);
   BarTextColor := Inked(Ground, ShadeOn(Ground).Text);
-  BarGrayColor := Inked(Ground, ShadeOn(Ground).Gray);
+  BarGrayColor := GrayInk(Ground);
   if FDark then DisabledColor := Blend(Pane, clBlack, 0.15)
   else if FTinted then DisabledColor := Blend(Pane, Ground, 0.4);
 end;
@@ -5795,7 +5811,7 @@ var
 begin
   Color := ColorToRGB(Color);
   FTitleColored := SetDwmValue(Wnd, DWMWA_CAPTION_COLOR, Color);
-  SetDwmValue(Wnd, DWMWA_TEXT_COLOR, Inked(Color, ShadeOn(Color).Title[Active]));
+  SetDwmValue(Wnd, DWMWA_TEXT_COLOR, TitleInk(Color, Active));
   if not WindowBorder then Line := DWMWA_COLOR_NONE
   else if Active and (GetWindowLong(Wnd, GWL_STYLE) and (WS_CAPTION or WS_THICKFRAME) = 0) then
     Line := ChosenAccent('AccentColor', DWMWA_COLOR_DEFAULT)
@@ -6140,7 +6156,7 @@ procedure TColorPainter.DrawTitleButtons(Form: TCustomForm; DC: HDC; const Row, 
   var
     Pressed: Boolean;
   begin
-    Result := Inked(Ground, ShadeOn(Ground).Title[GetActiveWindow = Form.Handle]);
+    Result := TitleInk(Ground, GetActiveWindow = Form.Handle);
     if not Open and not IsTitleHot(Form, Hit) then Exit;
     Pressed := Open or (TitleMouse.Down = Hit);
     if Hit = HTCLOSE then
@@ -6177,8 +6193,7 @@ begin
   begin
     R := Bar[I].FPlace;
     if IsRectEmpty(R) then Continue;
-    Ink := Box(R, CaptionHit + I, Bar[I].FOpen);
-    if Bar[I].IsPale then Ink := Inked(Ground, ShadeOn(Ground).Gray);
+    Ink := Bar[I].InkOn(Ground, Box(R, CaptionHit + I, Bar[I].IsOpen));
     Bar[I].DrawContent(DC, Rect(R.Left, Items.Top, R.Right, Items.Bottom), Ink, Bar.FDpi);
   end;
 end;
@@ -6750,6 +6765,7 @@ destructor TThemeUiCaptionButton.Destroy;
 var
   Bar: TComponent;
 begin
+  if FFreed <> nil then FFreed^ := True;
   Bar := Owner;
   inherited Destroy;
   if Bar <> nil then TCaptionBar(Bar).Place;
@@ -6829,7 +6845,7 @@ end;
 
 function TThemeUiCaptionButton.ShowsGlyph: Boolean;
 begin
-  Result := (FGlyph <> #0) and (Win32MajorVersion >= 10);
+  Result := (FGlyph <> #0) and (WindowsBuild >= 10240);
 end;
 
 function TThemeUiCaptionButton.ShownText: string;
@@ -6838,9 +6854,16 @@ begin
   if Result = '' then Result := FEmptyText;
 end;
 
-function TThemeUiCaptionButton.IsPale: Boolean;
+// Ink, or the grey of a button that is disabled or shows its EmptyText
+function TThemeUiCaptionButton.InkOn(Ground, Ink: TColor): TColor;
 begin
-  Result := not Enabled or (Caption = '') and not ShowsGlyph;
+  if Enabled and ((Caption <> '') or ShowsGlyph) then Result := Ink else Result := GrayInk(Ground);
+end;
+
+// its menu is open
+function TThemeUiCaptionButton.IsOpen: Boolean;
+begin
+  Result := FFreed <> nil;
 end;
 
 // The mouse is pressed on the button. False: that closed its menu and came here after it, which is not to open it again
@@ -6857,24 +6880,30 @@ end;
 
 procedure TThemeUiCaptionButton.DropDown;
 var
-  Form: TCustomForm;
-  W: TRect;
+  Bar: TCaptionBar;
+  P: TPoint;
+  Freed: Boolean;
 begin
-  Form := TCaptionBar(Owner).Form;
+  Bar := TCaptionBar(Owner);
   // a modal form has the input
-  if (FMenu = nil) or IsRectEmpty(FPlace) or not IsWindowEnabled(Form.Handle) then Exit;
-  GetWindowRect(Form.Handle, W);
-  FOpen := True;
+  if (FMenu = nil) or IsOpen or IsRectEmpty(FPlace) or not IsWindowEnabled(Bar.Form.Handle) then Exit;
+  Freed := False;
+  FFreed := @Freed;
   try
     Changed;
+    P := Bar.Corner;
     FMenu.PopupComponent := Self;
-    FMenu.Popup(W.Left + FPlace.Left, W.Top + FPlace.Bottom);
+    FMenu.Popup(P.X + FPlace.Left, P.Y + FPlace.Bottom);
   finally
-    FOpen := False;
-    FLevel := 0;
-    FClosedAt := GetTickCount;
-    TitleMouse.Hot := 0;       // the menu had the mouse: its next move over the button shows it again
-    Changed;
+    // the form can be closed while its menu is open
+    if not Freed then
+    begin
+      FFreed := nil;
+      FLevel := 0;
+      FClosedAt := GetTickCount;
+      TitleMouse.Hot := 0;     // the menu had the mouse: its next move over the button shows it again
+      Changed;
+    end;
   end;
 end;
 
@@ -6934,6 +6963,21 @@ end;
 function TCaptionBar.Form: TCustomForm;
 begin
   Result := TCustomForm(FControl);
+end;
+
+// of the form's window, on the screen
+function TCaptionBar.Corner: TPoint;
+var
+  W: TRect;
+begin
+  GetWindowRect(Form.Handle, W);
+  Result := W.TopLeft;
+end;
+
+// the buttons are on Windows' title bar
+function TCaptionBar.IsSeen: Boolean;
+begin
+  Result := (FLayer <> 0) and IsWindowVisible(FLayer);
 end;
 
 function TCaptionBar.GetButton(Index: Integer): TThemeUiCaptionButton;
@@ -7101,13 +7145,14 @@ begin
   Result := DefWindowProc(Wnd, Msg, WParam, LParam);
   if Msg = WM_WINDOWPOSCHANGED then TCaptionBar(GetWindowLongPtr(Wnd, GWL_USERDATA)).KeepOver;
 end;
+
 // The window over Windows' title bar. The buttons draw white on black, so that the pixels tell how much of each is ink;
 // with that come the ink's colour and, where no ink is, the see-through box under the mouse
 procedure TCaptionBar.Paint;
 var
   DC: HDC;
   Bits: PPixels;
-  W, R: TRect;
+  R: TRect;
   Ground, Ink: TColor;
   Pixel: Cardinal;
   Dark, Made: Boolean;
@@ -7134,9 +7179,8 @@ begin
   begin
     R := Buttons[I].FPlace;
     if IsRectEmpty(R) then Continue;
-    if Buttons[I].IsPale then Ink := Inked(Ground, ShadeOn(Ground).Gray)
-    else Ink := Inked(Ground, ShadeOn(Ground).Title[FActive]);
-    if Buttons[I].FOpen or IsTitleHot(Form, CaptionHit + I) and (TitleMouse.Down = CaptionHit + I) then
+    Ink := Buttons[I].InkOn(Ground, TitleInk(Ground, FActive));
+    if Buttons[I].IsOpen or IsTitleHot(Form, CaptionHit + I) and (TitleMouse.Down = CaptionHit + I) then
       Over := PressedOver[Dark]
     else Over := HotOver[Dark] * Buttons[I].FLevel div 255;
     for K := 0 to 255 do
@@ -7154,9 +7198,8 @@ begin
         Bits[Y * Wide + X] := Mixed[((Pixel and $FF) + (Pixel shr 8) and $FF + (Pixel shr 16) and $FF) div 3];
       end;
   end;
-  GetWindowRect(Form.Handle, W);
   R := FArea;
-  OffsetRect(R, W.Left, W.Top);
+  OffsetRect(R, Corner.X, Corner.Y);
   Made := FLayer = 0;
   SetLayer(FLayer, Form.Handle, R, DC);
   if Made then
@@ -7165,7 +7208,7 @@ begin
     SetWindowLongPtr(FLayer, GWL_WNDPROC, LONG_PTR(@LayerWndProc));
   end;
   FreeWithBitmap(DC);
-  if not IsWindowVisible(FLayer) then ShowWindow(FLayer, SW_SHOWNOACTIVATE);
+  if not IsSeen then ShowWindow(FLayer, SW_SHOWNOACTIVATE);
 end;
 
 function IsTopmost(Wnd: HWND): Boolean;
@@ -7186,7 +7229,7 @@ end;
 // The order is put right once a change of it is over (Fade): in the midst of it one of the windows has not changed yet
 procedure TCaptionBar.KeepOver;
 begin
-  if IsWindowVisible(FLayer) and not IsOver then StartTimer;
+  if IsSeen and not IsOver then StartTimer;
 end;
 
 // A form that is made a topmost one comes to lie over the window at times. At others Windows changes the window alone,
@@ -7210,12 +7253,12 @@ begin
   SetTimer(Form.Handle, WPARAM(Self), 15, nil);
 end;
 
-// the mouse has come to a button or left one: a press is seen at once, the box under the mouse comes and goes slowly
+// The mouse has come to a button or left one: a press is seen at once, the box under the mouse comes and goes slowly.
+// It goes while the form is minimized too, which would have it still when it comes back
 procedure TCaptionBar.StartFade;
 begin
-  if (FLayer = 0) or not IsWindowVisible(FLayer) then Exit;
   StartTimer;
-  Paint;
+  if IsSeen then Paint;
 end;
 
 procedure TCaptionBar.Fade;
@@ -7234,7 +7277,7 @@ begin
     Going := Going or (Buttons[I].FLevel <> 255 * Ord(Hot));
   end;
   if not Going then KillTimer(Form.Handle, WPARAM(Self));
-  if (FLayer = 0) or not IsWindowVisible(FLayer) then Exit;
+  if not IsSeen then Exit;
   Paint;
   if not IsOver then PutOver;
 end;
@@ -7247,15 +7290,15 @@ end;
 
 procedure TCaptionBar.WndProc(var Message: TMessage);
 var
-  W: TRect;
-  Hit: Integer;
+  P: TPoint;
+  I, Hit: Integer;
 begin
   // Windows does not always ask its own title bar by WM_NCHITTEST what the mouse is on
   if (Message.Msg >= WM_NCMOUSEMOVE) and (Message.Msg <= WM_NCMBUTTONDBLCLK) and (Message.WParam = HTCAPTION) and
-    (FLayer <> 0) and IsWindowVisible(FLayer) then
+    IsSeen then
   begin
-    GetWindowRect(Form.Handle, W);
-    Hit := HitAt(TWMNCHitMessage(Message).XCursor - W.Left, TWMNCHitMessage(Message).YCursor - W.Top);
+    P := Corner;
+    Hit := HitAt(TWMNCHitMessage(Message).XCursor - P.X, TWMNCHitMessage(Message).YCursor - P.Y);
     if Hit <> 0 then Message.WParam := Hit;
   end;
   case Message.Msg of
@@ -7267,16 +7310,21 @@ begin
         Fade;
         Exit;
       end;
-    WM_DESTROY: FLayer := 0;   // Windows destroys it with the form's window, whose it is
+    WM_DESTROY:
+      begin
+        // Windows destroys it with the form's window, whose it is, and the timer. The form can get a new one
+        FLayer := 0;
+        for I := 0 to ComponentCount - 1 do Buttons[I].FLevel := 0;
+      end;
   end;
   inherited WndProc(Message);
   case Message.Msg of
     WM_WINDOWPOSCHANGED:
-      if (FLayer <> 0) and IsWindowVisible(FLayer) and (PWindowPos(Message.LParam)^.flags and
+      if IsSeen and (PWindowPos(Message.LParam)^.flags and
         (SWP_NOSIZE or SWP_FRAMECHANGED or SWP_SHOWWINDOW or SWP_HIDEWINDOW) = SWP_NOSIZE) then
       begin
-        GetWindowRect(Form.Handle, W);
-        SetWindowPos(FLayer, 0, W.Left + FArea.Left, W.Top + FArea.Top, 0, 0,
+        P := Corner;
+        SetWindowPos(FLayer, 0, P.X + FArea.Left, P.Y + FArea.Top, 0, 0,
           SWP_NOSIZE or SWP_NOZORDER or SWP_NOOWNERZORDER or SWP_NOACTIVATE);
         KeepOver;
       end
@@ -7289,9 +7337,8 @@ begin
     WM_NCACTIVATE:
       begin
         FActive := Message.WParam <> 0;
-        if (FLayer <> 0) and IsWindowVisible(FLayer) then Paint;
+        if IsSeen then Paint;
       end;
-
   end;
 end;
 
@@ -8493,7 +8540,7 @@ var
   SetMode: function(Mode: Integer): Integer; stdcall;
 begin
   // SetPreferredAppMode, without a name, from Windows 10 1903 on (another function before that)
-  if (Win32MajorVersion < 10) or (Win32BuildNumber < 18362) then Exit;
+  if WindowsBuild < 18362 then Exit;
   @SetMode := GetProcAddress(GetModuleHandle(StyleLib), PAnsiChar(135));
   if Assigned(SetMode) then SetMode(Modes[Dark]);
 end;
@@ -8652,6 +8699,19 @@ begin
   Result := IsDark(ThemeGround(Name));
 end;
 
+function RtlGetVersion(var Info: TOSVersionInfoW): Longint; stdcall; external 'ntdll.dll';
+
+// not Win32BuildNumber: Windows 10 and 11 say that they are Windows 8 to a program whose manifest does not name them
+function BuildOfWindows: DWORD;
+var
+  Info: TOSVersionInfoW;
+begin
+  FillChar(Info, SizeOf(Info), 0);
+  Info.dwOSVersionInfoSize := SizeOf(Info);
+  RtlGetVersion(Info);
+  Result := Info.dwBuildNumber;
+end;
+
 procedure FreeAll;
 var
   I: Integer;
@@ -8674,6 +8734,7 @@ initialization
   @MetricsForDpi := GetProcAddress(GetModuleHandle(user32), 'GetSystemMetricsForDpi');
   @MonitorDpi := GetProcAddress(LoadLibrary('shcore.dll'), 'GetDpiForMonitor');
   @ScreenPoint := GetProcAddress(GetModuleHandle(user32), 'LogicalToPhysicalPointForPerMonitorDPI');
+  WindowsBuild := BuildOfWindows;
 
 finalization
   FreeAll;
