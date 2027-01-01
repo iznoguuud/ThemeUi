@@ -150,7 +150,6 @@ type
     ImageList1: TImageList;
     ImageListDisabled: TImageList;
     OpenDialog1: TOpenDialog;
-    N6: TMenuItem;
     miThemes: TMenuItem;
     procedure FormCreate(Sender: TObject);
     procedure cbThemeChange(Sender: TObject);

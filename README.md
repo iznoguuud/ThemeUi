@@ -226,7 +226,7 @@ The DPI is Windows' own for that window, not the form's `PixelsPerInch`: Delphi 
 
 ## The demo
 
-`ThemeUiDemo.dpr` has the usual controls of the VCL on three pages, a fourth with one of each kind enabled and disabled side by side, a dialog, and a box on the tool bar with all themes, those of its folder `Themes` too (*Deep Ocean*); *View > Themes* has them too, with the three settings of the tool bar. *Tinted panes* on the tool bar switches the tint of their panes, *Themed message boxes* the theme of the message boxes, at once: *Message...* opens one of `MessageDlg`, *Help > About* one of `Application.MessageBox`. *Window border* takes the line round the windows away, at once too. `ThemeUiDemo.exe "theme=Cool Breeze" tint=0` starts it in one, without the tint; `messages=0` leaves the message boxes to Windows, `border=0` leaves out the border.
+`ThemeUiDemo.dpr` has the usual controls of the VCL on three pages, a fourth with one of each kind enabled and disabled side by side, a dialog, and a box on the tool bar with all themes, those of its folder `Themes` too (*Deep Ocean*); the menu *Themes* has them too, with the three settings of the tool bar. *Tinted panes* on the tool bar switches the tint of their panes, *Themed message boxes* the theme of the message boxes, at once: *Message...* opens one of `MessageDlg`, *Help > About* one of `Application.MessageBox`. *Window border* takes the line round the windows away, at once too. `ThemeUiDemo.exe "theme=Cool Breeze" tint=0` starts it in one, without the tint; `messages=0` leaves the message boxes to Windows, `border=0` leaves out the border.
 
 ## Who is using it
 
