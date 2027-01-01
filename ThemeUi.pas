@@ -443,7 +443,9 @@ type
     {$ENDIF}
     function Own: Boolean;
   protected
+    {$IFDEF UNICODE}
     procedure Paint(DC: HDC); override;
+    {$ENDIF}
     procedure Finish(const B: TBuffer); override;
     procedure WndProc(var Message: TMessage); override;
   end;
@@ -818,6 +820,16 @@ var
   BarItem: TRect;              // ... under this item (screen)
   BarShift: TPoint;            // ... whose text begins so far right of it, but for BarPadX; BarDrop at the form's DPI
 
+// Color in the place of Windows' system colours Indexes; with clNone they stay as they are
+procedure TakeColor(const Indexes: array of Integer; Color: TColor);
+var
+  I: Integer;
+begin
+  if Color = clNone then Exit;
+  Color := ColorToRGB(Color);
+  for I := Low(Indexes) to High(Indexes) do SysColors[Indexes[I]] := Color;
+end;
+
 // A moved towards B by T, 0 to 1
 function Blend(A, B: TColor; T: Single): TColor;
 begin
@@ -849,6 +861,7 @@ begin
   Result := Blend(Ground, InkOn(Ground), Opacity);
 end;
 
+function CaptionColor(Control: TControl; Ground: TColor): TColor; forward;
 function CaptionFlags(Control: TWinControl): Cardinal; forward;
 function FocusShown(Control: TWinControl): Boolean; forward;
 function HasColor(Ground: TColor): Boolean; forward;
@@ -912,11 +925,17 @@ begin
   Result := Brushes[I].Handle;
 end;
 
-procedure Text(DC: HDC; const S: string; R: TRect; Flags: Cardinal; Color: TColor);
+procedure TextLines(DC: HDC; const S: string; R: TRect; Flags: Cardinal; Color: TColor);
 begin
   SetTextColor(DC, ColorToRGB(Color));
   SetBkMode(DC, TRANSPARENT);
-  DrawText(DC, PChar(S), Length(S), R, Flags or DT_SINGLELINE or DT_VCENTER);
+  DrawText(DC, PChar(S), Length(S), R, Flags);
+end;
+
+// one line in the middle of R's height
+procedure Text(DC: HDC; const S: string; const R: TRect; Flags: Cardinal; Color: TColor);
+begin
+  TextLines(DC, S, R, Flags or DT_SINGLELINE or DT_VCENTER, Color);
 end;
 
 // Windows' dotted line of the keyboard's focus
@@ -1120,6 +1139,19 @@ end;
 function IsCustomDraw(const Message: TMessage): Boolean;
 begin
   Result := (Message.Msg = CN_NOTIFY) and (TWMNotify(Message).NMHdr^.code = NM_CUSTOMDRAW);
+end;
+
+// Windows is about to draw all of Control: B is begun for it, and Windows draws nothing. Nothing is asked of Control at
+// another message: one that comes as its window is destroyed would have the VCL make a new one
+function TakeDraw(Control: TControl; var Message: TMessage; out B: TBuffer): Boolean;
+var
+  CD: PNMCustomDraw;
+begin
+  CD := PNMCustomDraw(TWMNotify(Message).NMHdr);
+  Result := IsCustomDraw(Message) and (CD^.dwDrawStage = CDDS_PREPAINT);
+  if not Result then Exit;
+  B := BeginBuffer(CD^.hdc, Control.ClientRect);
+  Message.Result := CDRF_SKIPDEFAULT;
 end;
 
 { TThemePainter }
@@ -1362,10 +1394,11 @@ begin
   if Control.Enabled or LightNow then Result := TControlAccess(Control).Color else Result := Painter.DisabledColor;
 end;
 
-// a caption on Ground, grey while its control is disabled
-function CaptionColor(Control: TControl; Ground: TColor): TColor;
+// what the caption of a label or a static text lies on: both are Transparent without this style
+function CaptionGround(Control: TControl): TColor;
 begin
-  if Control.Enabled then Result := TControlAccess(Control).Font.Color else Result := Painter.GrayOn(Ground);
+  if csOpaque in Control.ControlStyle then Result := TControlAccess(Control).Color
+  else Result := TControlAccess(Control.Parent).Color;
 end;
 
 // the accent colour in what shows a value, grey while that is disabled
@@ -1596,7 +1629,8 @@ begin
   if Item.IsLine then
   begin
     Fill(DC, Rect(R.Left + ThemeUi_AtDpi(Painter.LineX, Dpi), (R.Top + R.Bottom) div 2,
-      R.Right - ThemeUi_AtDpi(Painter.LineRoom, Dpi), (R.Top + R.Bottom) div 2 + 1), Painter.LineColor(Painter.MenuColor));
+      R.Right - ThemeUi_AtDpi(Painter.LineRoom, Dpi), (R.Top + R.Bottom) div 2 + 1),
+      Painter.LineColor(Painter.MenuColor));
     Exit;
   end;
   Gutter := ThemeUi_AtDpi(Painter.Gutter, Dpi);
@@ -2455,12 +2489,8 @@ begin
     end;
     if List.LargeImages <> nil then
       Image(LVSIL_NORMAL, Item.ImageIndex, (Place.Left + Place.Right - List.LargeImages.Width) div 2, False, Place);
-    Place := Part(0, LVIR_LABEL);
-    S := Item.Caption;
-    SetBkMode(DC, TRANSPARENT);
-    SetTextColor(DC, ColorToRGB(RowColor(List)));
-    DrawText(DC, PChar(S), Length(S), Place, DT_CENTER or DT_WORDBREAK or DT_EDITCONTROL or DT_END_ELLIPSIS or
-      DT_NOPREFIX);
+    TextLines(DC, Item.Caption, Part(0, LVIR_LABEL), DT_CENTER or DT_WORDBREAK or DT_EDITCONTROL or DT_END_ELLIPSIS or
+      DT_NOPREFIX, RowColor(List));
     Exit;
   end;
   if List.Enabled and Painter.OwnControls then Fill(DC, Part(0, LVIR_BOUNDS), List.Color);
@@ -2584,19 +2614,24 @@ var
   Empty, Head: TRect;
 begin
   if Painter.OwnControls and DrawHeader(Message) then Exit;
+  List := TListView(FControl);
+  CD := PNMLVCustomDraw(TWMNotify(Message).NMHdr);
+  // under what the program draws
+  if not List.Enabled and IsCustomDraw(Message) and (CD^.nmcd.dwDrawStage = CDDS_PREPAINT) then
+    Fill(CD^.nmcd.hdc, List.ClientRect, PaneColor(List));
   inherited WndProc(Message);
   // Windows has made its images anew
   if (Message.Msg = WM_THEMECHANGED) or (Message.Msg = LVM_SETEXTENDEDLISTVIEWSTYLE) then DrawMarks;
   if not IsCustomDraw(Message) then Exit;
-  List := TListView(FControl);
-  CD := PNMLVCustomDraw(TWMNotify(Message).NMHdr);
   case CD^.nmcd.dwDrawStage of
     CDDS_PREPAINT:
       begin
-        if not List.Enabled then Fill(CD^.nmcd.hdc, List.ClientRect, PaneColor(List));
         FDrawn := (Message.Result = CDRF_DODEFAULT) and ((List.ViewStyle = vsReport) and List.RowSelect or
           not List.Enabled and (List.Perform(HasGroups, 0, 0) = 0));
-        if FDrawn then Message.Result := CDRF_NOTIFYITEMDRAW or CDRF_NOTIFYPOSTPAINT;
+        if FDrawn then Message.Result := CDRF_NOTIFYITEMDRAW or CDRF_NOTIFYPOSTPAINT
+        // the items' texts need their ground
+        else if not List.Enabled and (Message.Result and CDRF_SKIPDEFAULT = 0) then
+          Message.Result := Message.Result or CDRF_NOTIFYITEMDRAW;
       end;
     CDDS_POSTPAINT:
       if FDrawn and Painter.OwnControls and (List.ViewStyle = vsReport) then
@@ -2613,7 +2648,8 @@ begin
         end;
         if Empty.Top < Empty.Bottom then
         begin
-          Fill(CD^.nmcd.hdc, Empty, PaneColor(List));
+          // a disabled list has its ground already, with what the program drew on it
+          if List.Enabled then Fill(CD^.nmcd.hdc, Empty, List.Color);
           DrawColumns(CD^.nmcd.hdc, Empty.Top, Empty.Bottom);
         end;
       end;
@@ -2631,7 +2667,10 @@ begin
         end;
       end
       else if not List.Enabled then
+      begin
         CD^.clrTextBk := ColorToRGB(PaneColor(List));
+        if Message.Result = CDRF_DODEFAULT then CD^.clrText := ColorToRGB(RowColor(List));
+      end;
   end;
 end;
 
@@ -2765,9 +2804,6 @@ begin
   DeleteObject(Region);
 end;
 
-procedure TRichHook.Paint(DC: HDC);
-begin
-end;
 {$ELSE}
 procedure TRichHook.Paint(DC: HDC);
 var
@@ -2807,6 +2843,7 @@ procedure TGridHook.Paint(DC: HDC);
 var
   Grid: TGridAccess;
   Col, Row: Integer;
+  Chosen: TGridRect;
 
   // the line under a cell, one in a darker shade of its ground under the header, and the one at its right; none there
   // for the last column, which goes to the grid's edge
@@ -2857,13 +2894,14 @@ begin
   Grid := TGridAccess(FControl);
   PaintOld(DC, TControlAccess(FControl).Color);
   SelectObject(DC, Grid.Font.Handle);
+  Chosen := Grid.Selection;
   for Col := Grid.LeftCol to Min(Grid.LeftCol + Grid.VisibleColCount, Grid.ColCount - 1) do
   begin
     if Grid.FixedRows > 0 then Lines(0, True);
     for Row := Grid.TopRow to Min(Grid.TopRow + Grid.VisibleRowCount, Grid.RowCount - 1) do
     begin
-      with Grid.Selection do
-        if not Grid.Enabled and (Col >= Left) and (Col <= Right) and (Row >= Top) and (Row <= Bottom) then Plain;
+      if not Grid.Enabled and (Col >= Chosen.Left) and (Col <= Chosen.Right) and (Row >= Chosen.Top) and
+        (Row <= Chosen.Bottom) then Plain;
       Lines(Row, False);
     end;
   end;
@@ -3049,17 +3087,14 @@ end;
 // by Windows' custom draw: Windows follows the mouse, and paints the button again as its state changes
 procedure TButtonHook.WndProc(var Message: TMessage);
 var
-  CD: PNMCustomDraw;
+  State: UINT;
   B: TBuffer;
 begin
   inherited WndProc(Message);
-  if not Painter.OwnControls or not IsCustomDraw(Message) then Exit;
-  CD := PNMCustomDraw(TWMNotify(Message).NMHdr);
-  if CD^.dwDrawStage <> CDDS_PREPAINT then Exit;
-  B := BeginBuffer(CD^.hdc, FControl.ClientRect);
-  Painter.Button(B.DC, TButton(FControl), B.R, CD^.uItemState and CDIS_HOT <> 0, CD^.uItemState and CDIS_SELECTED <> 0);
+  if not Painter.OwnControls or not TakeDraw(FControl, Message, B) then Exit;
+  State := PNMCustomDraw(TWMNotify(Message).NMHdr)^.uItemState;
+  Painter.Button(B.DC, TButton(FControl), B.R, State and CDIS_HOT <> 0, State and CDIS_SELECTED <> 0);
   EndBuffer(B);
-  Message.Result := CDRF_SKIPDEFAULT;
 end;
 
 { TCheckHook }
@@ -3068,17 +3103,12 @@ end;
 // draw
 procedure TCheckHook.WndProc(var Message: TMessage);
 var
-  CD: PNMCustomDraw;
   B: TBuffer;
 begin
   inherited WndProc(Message);
-  if not IsCustomDraw(Message) then Exit;
-  CD := PNMCustomDraw(TWMNotify(Message).NMHdr);
-  if CD^.dwDrawStage <> CDDS_PREPAINT then Exit;
-  B := BeginBuffer(CD^.hdc, FControl.ClientRect);
+  if not TakeDraw(FControl, Message, B) then Exit;
   Paint(B.DC);
   EndBuffer(B);
-  Message.Result := CDRF_SKIPDEFAULT;
 end;
 
 // the mark, in the size of Windows', then the caption, in several lines when the control's style says so
@@ -3120,14 +3150,12 @@ begin
   S := TControlAccess(Control).Caption;
   if S = '' then Exit;
   SelectObject(DC, TControlAccess(Control).Font.Handle);
-  SetBkMode(DC, TRANSPARENT);
-  SetTextColor(DC, ColorToRGB(CaptionColor(Control, TControlAccess(Control.Parent).Color)));
   Flags := CaptionFlags(Control) and not DT_CENTER;
   if Style and BS_MULTILINE <> 0 then Flags := Flags or DT_WORDBREAK else Flags := Flags or DT_SINGLELINE;
   R := Place;
   DrawText(DC, PChar(S), Length(S), R, Flags or DT_CALCRECT);
   OffsetRect(R, 0, (Place.Bottom - (R.Bottom - R.Top)) div 2 - R.Top);
-  DrawText(DC, PChar(S), Length(S), R, Flags);
+  TextLines(DC, S, R, Flags, CaptionColor(Control, TControlAccess(Control.Parent).Color));
   if FocusShown(Control) then
   begin
     InflateRect(R, 2, 1);
@@ -3139,35 +3167,30 @@ end;
 
 procedure TStaticHook.WndProc(var Message: TMessage);
 begin
-  if Painter.OwnControls then inherited WndProc(Message) else FOldProc(Message);
-  // Windows draws it at once
-  if Painter.OwnControls and ((Message.Msg = WM_SETTEXT) or (Message.Msg = WM_ENABLE)) then FControl.Invalidate;
+  if not Painter.OwnControls then
+  begin
+    FOldProc(Message);
+    Exit;
+  end;
+  inherited WndProc(Message);
+  // Windows has drawn it at once
+  if (Message.Msg = WM_SETTEXT) or (Message.Msg = WM_ENABLE) then FControl.Invalidate;
 end;
 
 procedure TStaticHook.Paint(DC: HDC);
-const
-  Mirrored: array[TAlignment] of TAlignment = (taRightJustify, taLeftJustify, taCenter);
 var
   Control: TStaticText;
   Ground: TColor;
-  Align: TAlignment;
   Flags: Cardinal;
-  R: TRect;
-  S: string;
 begin
   Control := TStaticText(FControl);
-  if Control.Transparent then Ground := TControlAccess(Control.Parent).Color else Ground := Control.Color;
-  R := Control.ClientRect;
-  Fill(DC, R, Ground);
-  Align := Control.Alignment;
-  if Control.UseRightToLeftAlignment then Align := Mirrored[Align];
-  Flags := CaptionFlags(Control) and not DT_CENTER or Aligns[Align] or DT_WORDBREAK or DT_EXPANDTABS;
+  Ground := CaptionGround(Control);
+  Fill(DC, Control.ClientRect, Ground);
+  Flags := CaptionFlags(Control) and not DT_CENTER or Aligns[Control.Alignment] or DT_WORDBREAK or DT_EXPANDTABS;
   if not Control.ShowAccelChar then Flags := Flags or DT_NOPREFIX;
   SelectObject(DC, Control.Font.Handle);
-  SetBkMode(DC, TRANSPARENT);
-  SetTextColor(DC, ColorToRGB(CaptionColor(Control, Ground)));
-  S := Control.Caption;
-  DrawText(DC, PChar(S), Length(S), R, Control.DrawTextBiDiModeFlags(Flags));
+  TextLines(DC, Control.Caption, Control.ClientRect, Control.DrawTextBiDiModeFlags(Flags),
+    CaptionColor(Control, Ground));
 end;
 
 { TPageHook }
@@ -3281,8 +3304,8 @@ var
 begin
   GdiFlush;                    // the pixels are there
   for Y := 0 to B.R.Bottom - B.R.Top - 1 do Change(RowOf(B, Y), B.R.Right - B.R.Left);
-  SelectClipRgn(B.DC, 0);      // Windows leaves that of a combo box's field, when the program draws it
   if not HasEdge then Exit;
+  SelectClipRgn(B.DC, 0);      // Windows leaves that of a combo box's field, when the program draws it
   Control := TWinControl(FControl);
   FActive := IsActive;
   // the frame of an edit field, whose corners go on with what is inside
@@ -3534,8 +3557,8 @@ begin
   if FControl.HandleAllocated then Result := FControl.Handle else Result := 0;
 end;
 
-// Info, of the bar Kind of Wnd or (Control) of a scroll bar's own window, as GetScrollBarInfo gives it: for the system's
-// DPI. Made as Windows has the bar, for the window's
+// Info, of the bar Kind of Wnd or (Control) of a scroll bar's own window, as GetScrollBarInfo gives it: for the
+// system's DPI. Made as Windows has the bar, for the window's
 procedure FitBar(Wnd: HWND; Kind: TBarKind; Control: Boolean; var Info: TScrollBarInfo);
 var
   Before, Button, Size: Integer;
@@ -4212,29 +4235,19 @@ end;
 
 // Message, of painting, with other system colours meanwhile, clNone for one that stays: Ink for a text; Light and Shade
 // for a disabled one, which the VCL draws in both, in the light one 1 px lower and further right. That one is not seen
-// in the ground's colour
+// in the ground's colour. RAD Studio's draws a label in the grey of texts alone
 procedure TCaptionHook.PaintIn(var Message: TMessage; Ink, Light, Shade: TColor);
-const
-  Indexes: array[0..3] of Integer = (COLOR_BTNTEXT, COLOR_WINDOWTEXT, COLOR_BTNHIGHLIGHT, COLOR_BTNSHADOW);
 var
-  Kept, Colors: array[0..3] of TColor;
-  I: Integer;
+  Before: array[0..LastSysColor] of TColor;
 begin
-  Colors[0] := Ink;
-  Colors[1] := Ink;
-  Colors[2] := Light;
-  Colors[3] := Shade;
-  for I := 0 to High(Indexes) do
-  begin
-    if Colors[I] <> clNone then Colors[I] := ColorToRGB(Colors[I]);
-    Kept[I] := SysColors[Indexes[I]];
-  end;
-  for I := 0 to High(Indexes) do
-    if Colors[I] <> clNone then SysColors[Indexes[I]] := Colors[I];
+  Move(SysColors, Before, SizeOf(Before));
+  TakeColor([COLOR_BTNTEXT, COLOR_WINDOWTEXT], Ink);
+  TakeColor([COLOR_BTNHIGHLIGHT], Light);
+  TakeColor([COLOR_BTNSHADOW, COLOR_GRAYTEXT], Shade);
   try
     inherited WndProc(Message);
   finally
-    for I := 0 to High(Indexes) do SysColors[Indexes[I]] := Kept[I];
+    Move(Before, SysColors, SizeOf(Before));
   end;
 end;
 
@@ -4249,9 +4262,8 @@ begin
     inherited WndProc(Message);
     Exit;
   end;
-  if TLabel(FControl).Transparent then Ground := TControlAccess(FControl.Parent).Color
-  else Ground := TControlAccess(FControl).Color;
-  PaintIn(Message, clNone, Ground, Painter.GrayOn(Ground));
+  Ground := CaptionGround(FControl);
+  PaintIn(Message, clNone, Ground, CaptionColor(FControl, Ground));
 end;
 
 { TOwnButtonHook }
@@ -4662,7 +4674,6 @@ begin
   TurnImages(List);
 end;
 
-// what Owner owns, and what that owns: a frame has its controls, a control can have others in it
 // Windows asks for the sizes of Menu's items again
 procedure Remeasure(Menu: TMenu);
 begin
@@ -4670,6 +4681,7 @@ begin
   if Menu.Items.Count > 0 then TMenuItemAccess(Menu.Items[0]).MenuChanged(True);
 end;
 
+// what Owner owns, and what that owns: a frame has its controls, a control can have others in it
 procedure TFormHook.HookComponents(Owner: TComponent);
 var
   C: TComponent;
@@ -4856,8 +4868,8 @@ const
   SizeEdge = 6;               // of a dialog that can be sized: as near to its edge the mouse does that
   WM_UAHDRAWMENU = $0091;     // Windows draws a menu bar's ground
 
-  // Round a menu, as measured at 96 dpi: its corners, a line outside it in HotShade, and a shadow (ShadowFlyout) moved down, a
-  // Gaussian blur of ShadowBlur px that is gone ShadowRoom px from it
+  // Round a menu, as measured at 96 dpi: its corners, a line outside it in HotShade, and a shadow (ShadowFlyout) moved
+  // down, a Gaussian blur of ShadowBlur px that is gone ShadowRoom px from it
   MenuRadius = 6;
   ShadowBlur = 4;
   ShadowDown = 4;
@@ -5045,6 +5057,13 @@ end;
 function ShadeOn(Ground: TColor): PShades;
 begin
   Result := @Shades[IsDark(Ground)];
+end;
+
+// a caption on Ground, in the themes with colours; grey while its control is disabled
+function CaptionColor(Control: TControl; Ground: TColor): TColor;
+begin
+  if Control.Enabled then Result := TControlAccess(Control).Font.Color
+  else Result := Inked(Ground, ShadeOn(Ground).Gray);
 end;
 
 // Ground under the mouse: darker, a dark one lighter
@@ -5515,32 +5534,24 @@ end;
 // Windows' colours: that of what is selected; in a dark theme, and in a light one with a tint, also the surfaces of the
 // theme, the texts, and what is drawn raised or sunken between
 procedure TColorPainter.SetSysColors(Selection: TColor);
-
-  procedure Take(const Indexes: array of Integer; Color: TColor);
-  var
-    I: Integer;
-  begin
-    for I := Low(Indexes) to High(Indexes) do SysColors[Indexes[I]] := Color;
-  end;
-
 const
   Selected: array[Boolean] of Single = (0.3, 0.4);   // how much of the accent colour, by FDark
 begin
   if (Selection = clNone) or not FDark then Selection := Blend(Pane, Accent, Selected[FDark]);
-  Take([COLOR_HIGHLIGHT, 29 {COLOR_MENUHILIGHT}], Selection);
-  Take([COLOR_HIGHLIGHTTEXT], Shade.Ink);
+  TakeColor([COLOR_HIGHLIGHT, 29 {COLOR_MENUHILIGHT}], Selection);
+  TakeColor([COLOR_HIGHLIGHTTEXT], Shade.Ink);
   if FWhite then Exit;
-  Take([COLOR_WINDOW], Pane);
-  Take([COLOR_BTNFACE, COLOR_SCROLLBAR, COLOR_BACKGROUND, COLOR_APPWORKSPACE, COLOR_ACTIVECAPTION,
+  TakeColor([COLOR_WINDOW], Pane);
+  TakeColor([COLOR_BTNFACE, COLOR_SCROLLBAR, COLOR_BACKGROUND, COLOR_APPWORKSPACE, COLOR_ACTIVECAPTION,
     COLOR_INACTIVECAPTION, COLOR_ACTIVEBORDER, COLOR_INACTIVEBORDER, 27, 28 {COLOR_GRADIENT...}], Ground);
-  Take([COLOR_MENU, COLOR_INFOBK, 30 {COLOR_MENUBAR}], MenuColor);
-  Take([COLOR_WINDOWTEXT, COLOR_BTNTEXT, COLOR_MENUTEXT, COLOR_INFOTEXT, COLOR_CAPTIONTEXT], Shade.Ink);
-  Take([COLOR_GRAYTEXT, COLOR_INACTIVECAPTIONTEXT], Blend(Pane, Shade.Ink, $8B / 255));      // TextFillTertiary
-  Take([COLOR_BTNSHADOW], Blend(Pane, Shade.Ink, 0.3));
-  Take([COLOR_3DDKSHADOW, COLOR_WINDOWFRAME], Blend(Pane, Shade.Ink, 0.45));
-  if FDark then Take([COLOR_BTNHIGHLIGHT, COLOR_3DLIGHT], Blend(Pane, clWhite, 0.08))
-  else Take([COLOR_BTNHIGHLIGHT, COLOR_3DLIGHT], clWhite);
-  if FDark then Take([26 {COLOR_HOTLIGHT}], $FFEB99);           // HyperlinkFillPrimary
+  TakeColor([COLOR_MENU, COLOR_INFOBK, 30 {COLOR_MENUBAR}], MenuColor);
+  TakeColor([COLOR_WINDOWTEXT, COLOR_BTNTEXT, COLOR_MENUTEXT, COLOR_INFOTEXT, COLOR_CAPTIONTEXT], Shade.Ink);
+  TakeColor([COLOR_GRAYTEXT, COLOR_INACTIVECAPTIONTEXT], Blend(Pane, Shade.Ink, $8B / 255));      // TextFillTertiary
+  TakeColor([COLOR_BTNSHADOW], Blend(Pane, Shade.Ink, 0.3));
+  TakeColor([COLOR_3DDKSHADOW, COLOR_WINDOWFRAME], Blend(Pane, Shade.Ink, 0.45));
+  if FDark then TakeColor([COLOR_BTNHIGHLIGHT, COLOR_3DLIGHT], Blend(Pane, clWhite, 0.08))
+  else TakeColor([COLOR_BTNHIGHLIGHT, COLOR_3DLIGHT], clWhite);
+  if FDark then TakeColor([26 {COLOR_HOTLIGHT}], $FFEB99);           // HyperlinkFillPrimary
 end;
 
 destructor TColorPainter.Destroy;
@@ -6488,6 +6499,7 @@ begin
     end;
   BitBlt(DC, X, Y, Size, Size, ArrowDC, 0, 0, SRCCOPY);
 end;
+
 function TColorPainter.LineColor(Ground: TColor): TColor;
 begin
   Result := Inked(Ground, ShadeOn(Ground).Line);
@@ -6761,7 +6773,7 @@ end;
 procedure TColorPainter.GroupBox(DC: HDC; Control: TCustomGroupBox);
 var
   R, C: TRect;
-  Ground, Ink: TColor;
+  Ground: TColor;
   Caption: string;
   Saved: Integer;
 begin
@@ -6777,9 +6789,7 @@ begin
   RestoreDC(DC, Saved);
   if Caption = '' then Exit;
   Fill(DC, C, Ground);
-  if Control.Enabled then Ink := TControlAccess(Control).Font.Color
-  else Ink := Inked(Ground, ShadeOn(Ground).Gray);
-  Text(DC, Caption, C, CaptionFlags(Control), Ink);
+  Text(DC, Caption, C, CaptionFlags(Control), CaptionColor(Control, Ground));
 end;
 
 // single pixels in a triangle, each with a dark one above it at the left
