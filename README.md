@@ -4,7 +4,7 @@
 
 `ThemeUi.pas` draws the menus, tool bars, lists, frames, buttons, tabs, status bars and dialogs of a whole program in one of 14 themes: seven light and six dark ones, and a flat look in Windows' own colours. [Your own](#your-own-themes) take two colours. As long as you choose none, it does nothing at all. It works with Delphi 7 and with RAD Studio (Win32 and Win64), and needs no other unit, component or DLL.
 
-**Switches on the fly**: [another theme](#another-theme-in-a-running-program) comes at once in the running program, without a new start, and [all running programs with ThemeUi](#one-theme-for-all-programs) change with it.
+**Switches on the fly**: [another theme](#another-theme-in-a-running-program) comes at once in the running program, without a new start, and [all running programs with ThemeUi](#one-theme-for-all-programs) change with it, or only those you choose.
 
 **Extremely optimized, fast and flicker free**: [how](#fast-and-flicker-free).
 
@@ -136,9 +136,7 @@ In the dark themes also:
 | Function | What it does |
 |---|---|
 | `ThemeUi_UseTheme(Name)` | Chooses the theme, before the first form is made or [in the running program](#another-theme-in-a-running-program). `False`: there is none of that name |
-| `ThemeUi_ShareTheme(Value, OnChange)` | `False`: the program keeps its theme when [another program with ThemeUi](#one-theme-for-all-programs) changes its own, and tells the others nothing. `OnChange(Theme, Options)` comes after it has taken another program's; it can be left out |
-| `ThemeUi_SetTheme(Name, Options, Ask)` | Another theme [by a new start of the program](#by-a-new-start), with the settings that are on, of `[toTinted, toMessageDialogs, toBorder]`. It asks the user first. `Ask` can be left out; `False`: without the question |
-| `ThemeUi_Param(Name)` | The value of `Name=<value>` on the program's command line, an empty text without it |
+| `ThemeUi_SetIdentifier(Identifier)` | Only programs with the same identifier [change their theme together](#one-theme-for-all-programs). Call it before `ThemeUi_UseTheme` |
 | `ThemeUi_GetThemes(Names)` | The names of all themes, those added too |
 | `ThemeUi_FillMenu(Item, OnApplyTheme, Settings)` | Makes [a submenu of all themes and three settings](#a-menu-of-the-themes) under a menu item; `OnApplyTheme(Theme, Options)` gets what was chosen. `Settings` can be left out: only those named are shown, as `[toTinted, toBorder]`, none with `[]` |
 | `ThemeUi_AddTheme(Name, Ground, Accent, Pane, Menu)` | Adds a [theme of your own](#your-own-themes); `Pane` and `Menu` can be left out |
@@ -173,41 +171,19 @@ ThemeUi_UseTheme(Painter.Theme);
 
 When the user changes the theme or its tint in one program, all running programs with ThemeUi change with it, whatever compiler made them. That needs no call. They take a theme they do not have with its colours, and a program in the background stays there.
 
-To keep the theme for the next start as well, name a method that gets it, which can be the one of [your menu](#a-menu-of-the-themes):
+To have only your own programs change together, give them the same identifier, before the theme:
 
 ```pascal
-ThemeUi_ShareTheme(True, ApplyTheme);    // in the main form's OnCreate
-ThemeUi_ShareTheme(False);               // or: this program goes its own way
+ThemeUi_SetIdentifier('My Company');
+ThemeUi_UseTheme('Moonlight Glow');
 ```
 
-- The theme is there already when the method gets it. That it calls `ThemeUi_UseTheme` does no harm: with the theme in use that does nothing.
+- A program without this call has the identifier `themeui`: all of those change together. Capitals make no difference.
+- A program whose identifier no other one has keeps its theme to itself.
+- The method of [your menu of the themes](#a-menu-of-the-themes) gets a theme that came from another program too, as if it was chosen there, so your program keeps it for its next start. Without that menu read `Painter.Theme` when a form gets `WM_SYSCOLORCHANGE`.
 - Only the theme and its tint are shared. Message boxes and the border stay each program's own choice.
 - A program that is started later begins with the theme it chooses itself.
 - What a program chooses before its first form is shown changes no other.
-
-#### By a new start
-
-`ThemeUi_SetTheme` has the program start again for the theme instead. It asks the user, closes the main form, whose `OnCloseQuery` can still refuse, and starts the program with the parameters it had and these:
-
-```
-"theme=Cool Breeze" tint=1 messages=1 border=0
-```
-
-```pascal
-ThemeUi_SetTheme('Cool Breeze', [toTinted, toMessageDialogs]);         // tinted panes, themed message boxes, no border
-ThemeUi_SetTheme('Cool Breeze', [toTinted, toMessageDialogs], False);  // the same without the question
-```
-
-The result is `False` when there is no such theme, the user said no, or something in the program refused its end: it goes on as it was then. The `.dpr` reads the parameters:
-
-```pascal
-ThemeUi_SetTint(ThemeUi_Param('tint') <> '0');
-ThemeUi_SetMessageDialogs(ThemeUi_Param('messages') <> '0');
-ThemeUi_SetBorder(ThemeUi_Param('border') <> '0');
-if not ThemeUi_UseTheme(ThemeUi_Param('theme')) then ThemeUi_UseTheme('Dark');
-```
-
-To have the theme at every later start too, keep it in your program's own settings, once the result is `True`.
 
 ### A menu of the themes
 
@@ -227,7 +203,7 @@ begin
 end;
 ```
 
-The method gets the theme and all settings as they are with the choice. A theme and the tint are brought by the two calls above, which do nothing when they are in use already. The message boxes and the border have changed before the method is called. The theme in use calls it too. In *System*, which has neither themed message boxes nor a border of its own, these two are disabled. Items `miThemes` has already stay under the themes. The colours are drawn while a theme is in use.
+The method gets the theme and all settings as they are with the choice. A theme and the tint are brought by the two calls above, which do nothing when they are in use already. The message boxes and the border have changed before the method is called. The theme in use calls it too, and so does one that came [from another program](#one-theme-for-all-programs). In *System*, which has neither themed message boxes nor a border of its own, these two are disabled. Items `miThemes` has already stay under the themes. The colours are drawn while a theme is in use.
 
 ### Buttons on the title bar
 
@@ -348,7 +324,7 @@ The DPI is Windows' own for that window, not the form's `PixelsPerInch`: Delphi 
 
 ## The demo
 
-`ThemeUiDemo.dpr` has the usual controls of the VCL on three pages, a fourth with one of each kind enabled and disabled side by side, a dialog, and a box on the tool bar with all themes, those of its folder `Themes` too (*Deep Ocean*). The title bar has four buttons of its own: one with the menu of the themes and the three settings of the tool bar, *Message*, and signs for the dialog and the about box; the dialog has one too. *Tinted panes* on the tool bar switches the tint of their panes, *Themed message boxes* the theme of the message boxes, at once: *Message...* opens one of `MessageDlg`, *Help > About* one of `Application.MessageBox`. *Window border* takes the line round the windows away, at once too. The theme and the tint change in the running program, and *View > New page* makes a page with controls in it. `ThemeUiDemo.exe "theme=Cool Breeze" tint=0` starts it in one, without the tint; `messages=0` leaves the message boxes to Windows, `border=0` leaves out the border.
+`ThemeUiDemo.dpr` has the usual controls of the VCL on three pages, a fourth with one of each kind enabled and disabled side by side, a dialog, and a box on the tool bar with all themes, those of its folder `Themes` too (*Deep Ocean*). The title bar has four buttons of its own: one with the menu of the themes and the three settings of the tool bar, *Message*, and signs for the dialog and the about box; the dialog has one too. *Tinted panes* on the tool bar switches the tint of their panes, *Themed message boxes* the theme of the message boxes, at once: *Message...* opens one of `MessageDlg`, *Help > About* one of `Application.MessageBox`. *Window border* takes the line round the windows away, at once too. The theme and the tint change in the running program, and *View > New page* makes a page with controls in it.
 
 ## Who is using it
 

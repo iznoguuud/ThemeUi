@@ -25,8 +25,9 @@ unit ThemeUi;
 // stay; what one has made by the painter it makes again in Renew. Those for the themes with colours alone are idle in
 // System. A form that is not shown takes the new theme as it is shown again.
 //
-// All running programs with this unit change together (TellOthers): the one where the theme is chosen writes it, its
-// colours and its tint, into memory they share, and posts a message to a window each of them has for that.
+// All running programs with this unit and the same ThemeUi_SetIdentifier change together (TellOthers): the one where
+// the theme is chosen writes it, its colours and its tint, into memory they share, and posts a message to a window each
+// of them has for that.
 //
 // In every theme:
 // - Menus: every TMenu of the form owner-drawn, the form's window procedure hooked (its menu bar) and the VCL's
@@ -219,14 +220,15 @@ type
   // The settings of ThemeUi_SetTint, ThemeUi_SetMessageDialogs and ThemeUi_SetBorder: in the set are those that are on
   TThemeOption = (toTinted, toMessageDialogs, toBorder);
   TThemeOptions = set of TThemeOption;
-  // Theme and Options as they are with what was chosen: for ThemeUi_SetTint and ThemeUi_UseTheme, and for the program to
-  // keep. They can be in use already
+  // Theme and Options as they are with what was chosen: for ThemeUi_SetTint and ThemeUi_UseTheme, and for the program
+  // to keep. They can be in use already
   TApplyThemeEvent = procedure(const Theme: string; Options: TThemeOptions) of object;
 
 // All themes as a submenu of Item, each with its colours, the one in use checked: Light, Dark, the others by their
 // names, System; under a line those of the TThemeOptions that are among Settings; all of it over the items Item has
 // already. Call it once, after the themes are added. OnApplyTheme comes with each choice. To bring another theme or the
-// tint is left to the event; the theme in use is there already: one kept for the next start is taken back
+// tint is left to the event; the theme in use is there already: one kept for the next start is taken back. It comes too
+// once another program's theme is in use here (ThemeUi_UseTheme)
 procedure ThemeUi_FillMenu(Item: TMenuItem; OnApplyTheme: TApplyThemeEvent;
   Settings: TThemeOptions = [toTinted, toMessageDialogs, toBorder]);
 
@@ -243,22 +245,15 @@ function ThemeUi_AddThemes(const Folder: string): string;
 // The theme for all forms, before the first one is made or in the running program. There it comes once the key or the
 // click that led here has been dealt with: Painter is the former theme's until then. Each form gets WM_SYSCOLORCHANGE
 // with it, as when Windows' own colours change. Call it with the theme in use for another ThemeUi_SetTint, or for
-// another theme of that name (ThemeUi_AddTheme); without one of these it does nothing then. The other running programs
-// take it too, unless ThemeUi_ShareTheme says otherwise. False: there is no theme Name, and nothing has changed
+// another theme of that name (ThemeUi_AddTheme); without one of these it does nothing then. All other running programs
+// with the same ThemeUi_SetIdentifier take the theme and the tint too, with the colours of a theme they do not have.
+// False: there is no theme Name, and nothing has changed
 function ThemeUi_UseTheme(const Name: string): Boolean;
 
-// Whether this program takes the theme and the tint another program changes to, and gives the others its own: it does
-// without this call. They take the colours too of a theme they do not have. OnChange comes once this program has taken
-// one: the program keeps it for its next start, and shows it where it shows the theme
-procedure ThemeUi_ShareTheme(Value: Boolean; OnChange: TApplyThemeEvent = nil);
-
-// Another theme, or other Options, by a new start of the program: the user is asked first, but with Ask False. The main
-// form is closed, and can refuse that; then the program is started with its own parameters and theme=<Name>, tint=,
-// messages= and border= (0 or 1), which it reads by ThemeUi_Param. False: there is no theme Name, the user said no, or
-// the program does not end
-function ThemeUi_SetTheme(const Name: string; Options: TThemeOptions; Ask: Boolean = True): Boolean;
-// The value of the parameter Name=<value> of the program's command line, '' without it
-function ThemeUi_Param(const Name: string): string;
+// The programs that change their theme together are those with the same Identifier, in capitals or not: call it before
+// ThemeUi_UseTheme. Without this call, or with '', it is 'themeui'. One that no other program has keeps this one's
+// theme to itself
+procedure ThemeUi_SetIdentifier(const Identifier: string);
 
 // Whether a dialog has its caption in large letters on its own ground in the themes with colours (it has without this
 // call), or Windows' title bar in the theme's ground; for the dialogs shown first from then on
@@ -862,6 +857,7 @@ type
     function InUse: Boolean;
     procedure DrawSwatch(DC: HDC; const R: TRect);
   public
+    destructor Destroy; override;
     procedure Click; override;
     procedure InitiateAction; override;
   end;
@@ -980,7 +976,6 @@ var
   PanesTinted: Boolean = True;     // ThemeUi_SetTint's
   WindowBorder: Boolean = True;    // ThemeUi_SetBorder's
   ThemedTasks: Boolean = True;     // ThemeUi_SetMessageDialogs's
-  ThemeShared: Boolean = True;     // ThemeUi_ShareTheme's
   AskedTheme: string;              // the one in use, or on its way; '' too when there is another one of that name now
   AskedTint: Boolean;              // the PanesTinted it was asked for with
   CreationHook: HHOOK;         // the thread's window creation, for the forms' and the menus' windows
@@ -1711,6 +1706,15 @@ begin
   if PanesTinted then Include(Result, toTinted);
   if ThemedTasks then Include(Result, toMessageDialogs);
   if WindowBorder then Include(Result, toBorder);
+end;
+
+var
+  ThemeMenus: TList;           // System's item of each menu that is there, for its event; nil: no menu was made
+
+destructor TThemeItem.Destroy;
+begin
+  if ThemeMenus <> nil then ThemeMenus.Remove(Self);
+  inherited Destroy;
 end;
 
 function TThemeItem.InUse: Boolean;
@@ -6230,10 +6234,12 @@ const
   Captions: array[TThemeOption] of string = ('Tinted panes', 'Themed message boxes', 'Window border');
 var
   Names: TStringList;
+  New: TThemeItem;
   Option: TThemeOption;
   I, P: Integer;
 begin
   Place := 0;
+  New := nil;
   Names := TStringList.Create;
   try
     ThemeUi_GetThemes(Names);
@@ -6242,7 +6248,9 @@ begin
     for I := 0 to High(First) do Names.Move(Names.IndexOf(First[I]), I);
     Names.Add(SystemName);
     for I := 0 to Names.Count - 1 do
-      with Add(StringReplace(Names[I], cHotkeyPrefix, cHotkeyPrefix + cHotkeyPrefix, [rfReplaceAll])) do
+    begin
+      New := Add(StringReplace(Names[I], cHotkeyPrefix, cHotkeyPrefix + cHotkeyPrefix, [rfReplaceAll]));
+      with New do
       begin
         FTheme := Names[I];
         RadioItem := True;
@@ -6251,6 +6259,9 @@ begin
         FGround := Palettes[P].Ground;
         FAccent := Palettes[P].Accent;
       end;
+    end;
+    if ThemeMenus = nil then ThemeMenus := TList.Create;
+    ThemeMenus.Add(New);
   finally
     Names.Free;
   end;
@@ -9565,9 +9576,8 @@ begin
 end;
 
 var
-  OnShared: TApplyThemeEvent;  // ThemeUi_ShareTheme's
   FromOthers: Boolean;         // the theme ChangeTheme brings is another program's
-  InShared: Boolean;           // OnShared is at work: what it does is not told the others
+  InShared: Boolean;           // KeepShared is at work: what it leads to is not told the others
   NextTheme: string;           // the one TakeForms brings, '' when Painter is that already
   ChangeTimer: WPARAM;         // ChangeTheme is called by this timer, 0: it is not
 
@@ -9585,8 +9595,8 @@ begin
   end;
 end;
 
-// Form as it is seen now, in a window over it: what goes on under that is not seen. 0: nothing of the form is. What lies
-// over the form, as the program the user works in, stays over that window: the picture has a part of it
+// Form as it is seen now, in a window over it: what goes on under that is not seen. 0: nothing of the form is. What
+// lies over the form, as the program the user works in, stays over that window: the picture has a part of it
 function CoverOf(Form: TCustomForm): HWND;
 var
   R: TRect;
@@ -9656,6 +9666,24 @@ begin
   end;
 end;
 
+// The theme that came from another program, for this one to keep and to show: as if it was chosen in its menus
+procedure KeepShared;
+var
+  I: Integer;
+begin
+  if ThemeMenus = nil then Exit;
+  InShared := True;
+  try
+    // a menu can go in its own event
+    for I := ThemeMenus.Count - 1 downto 0 do
+      if I < ThemeMenus.Count then
+        with TThemeItem(ThemeMenus[I]) do
+          if Assigned(FOnApply) then FOnApply(Painter.Theme, OptionsInUse);
+  finally
+    InShared := False;
+  end;
+end;
+
 // the same, seen once it is done
 procedure ChangeTheme;
 var
@@ -9672,13 +9700,7 @@ begin
   end;
   if not FromOthers then Exit;
   FromOthers := False;
-  if not Assigned(OnShared) then Exit;
-  InShared := True;
-  try
-    OnShared(Painter.Theme, OptionsInUse);
-  finally
-    InShared := False;
-  end;
+  KeepShared;
 end;
 
 procedure ChangeProc(Wnd: HWND; Msg: UINT; Id: WPARAM; Time: DWORD); stdcall;
@@ -9711,7 +9733,8 @@ end;
 const
   MessageOnly = HWND(-3);      // HWND_MESSAGE: the parent of windows that are never seen
   SharedClass = 'ThemeUi.Shared';
-  SharedName = 'ThemeUi.Theme.1';        // of the memory; another one with another TSharedTheme
+  SharedName = 'ThemeUi.Theme.1.';       // of the memory, before the identifier; another one with another TSharedTheme
+  DefaultId = 'themeui';
   WM_SHAREDTHEME = WM_APP;
 
 type
@@ -9725,6 +9748,7 @@ type
   end;
 
 var
+  SharedId: string = DefaultId;          // ThemeUi_SetIdentifier's
   SharedWnd: HWND;             // gets WM_SHAREDTHEME from the others; 0: this program has no theme yet
   SharedMap: THandle;
   Shared: PSharedTheme;
@@ -9759,7 +9783,7 @@ function SharedProc(Wnd: HWND; Msg: UINT; WParam: WPARAM; LParam: LPARAM): LRESU
 begin
   Result := 0;
   if Msg <> WM_SHAREDTHEME then Result := DefWindowProc(Wnd, Msg, WParam, LParam)
-  else if ThemeShared and (Shared <> nil) then
+  else if Shared <> nil then
     try
       TakeShared;
     except
@@ -9777,7 +9801,8 @@ var
 begin
   if SharedWnd <> 0 then Exit;
   NeedClass(SharedClass, @SharedProc);
-  SharedWnd := CreateWindowEx(0, SharedClass, nil, 0, 0, 0, 0, 0, MessageOnly, 0, HInstance, nil);
+  SharedWnd := CreateWindowEx(0, SharedClass, PChar(SharedName + SharedId), 0, 0, 0, 0, 0, MessageOnly, 0, HInstance,
+    nil);
   @Allow := GetProcAddress(GetModuleHandle(user32), 'ChangeWindowMessageFilterEx');
   if Assigned(Allow) then Allow(SharedWnd, WM_SHAREDTHEME, 1 {MSGFLT_ALLOW}, nil);
   InitializeSecurityDescriptor(@Anyone, SECURITY_DESCRIPTOR_REVISION);
@@ -9785,7 +9810,8 @@ begin
   Security.nLength := SizeOf(Security);
   Security.lpSecurityDescriptor := @Anyone;
   Security.bInheritHandle := False;
-  SharedMap := CreateFileMapping(INVALID_HANDLE_VALUE, @Security, PAGE_READWRITE, 0, SizeOf(TSharedTheme), SharedName);
+  SharedMap := CreateFileMapping(INVALID_HANDLE_VALUE, @Security, PAGE_READWRITE, 0, SizeOf(TSharedTheme),
+    PChar(SharedName + SharedId));
   if SharedMap <> 0 then Shared := MapViewOfFile(SharedMap, FILE_MAP_WRITE or FILE_MAP_READ, 0, 0, 0);
 end;
 
@@ -9794,16 +9820,31 @@ begin
   if SharedWnd <> 0 then DestroyWindow(SharedWnd);
   if Shared <> nil then UnmapViewOfFile(Shared);
   if SharedMap <> 0 then CloseHandle(SharedMap);
+  SharedWnd := 0;
+  SharedMap := 0;
   Shared := nil;
 end;
 
-// The theme Name for the other programs. Posted: one that is busy takes it when it is done, and none is waited for
-procedure TellOthers(const Name: string; Tinted: Boolean);
+procedure ThemeUi_SetIdentifier(const Identifier: string);
+var
+  Begun: Boolean;
+begin
+  Begun := SharedWnd <> 0;
+  EndShared;
+  // the name of memory has no backslash, and an end
+  SharedId := Copy(StringReplace(AnsiLowerCase(Identifier), '\', '/', [rfReplaceAll]), 1, 200);
+  if SharedId = '' then SharedId := DefaultId;
+  if Begun then BeginShared;
+end;
+
+// The theme Name, with the tint chosen, for the other programs. Posted: one that is busy takes it when it is done, and
+// none is waited for
+procedure TellOthers(const Name: string);
 var
   I: Integer;
   Wnd: HWND;
 begin
-  if not ThemeShared or InShared or (Shared = nil) then Exit;
+  if InShared or (Shared = nil) then Exit;
   Shared^.Count := Shared^.Count or 1;
   I := PaletteOf(Name);
   if I >= 0 then
@@ -9817,20 +9858,14 @@ begin
       Shared^.OwnPane := Ord(OwnPane);
       Shared^.OwnMenu := Ord(OwnMenu);
     end;
-  Shared^.Tinted := Ord(Tinted);
+  Shared^.Tinted := Ord(PanesTinted);
   StringToWideChar(Name, Shared^.Name, Length(Shared^.Name));
   Inc(Shared^.Count);
   Wnd := 0;
   repeat
-    Wnd := FindWindowEx(MessageOnly, Wnd, SharedClass, nil);
+    Wnd := FindWindowEx(MessageOnly, Wnd, SharedClass, PChar(SharedName + SharedId));
     if (Wnd <> 0) and (Wnd <> SharedWnd) then PostMessage(Wnd, WM_SHAREDTHEME, 0, 0);
   until Wnd = 0;
-end;
-
-procedure ThemeUi_ShareTheme(Value: Boolean; OnChange: TApplyThemeEvent);
-begin
-  ThemeShared := Value;
-  OnShared := OnChange;
 end;
 
 function ThemeUi_UseTheme(const Name: string): Boolean;
@@ -9838,67 +9873,7 @@ begin
   Result := (PaletteOf(Name) >= 0) or SameText(Name, SystemName);
   if not Result or SameText(Name, AskedTheme) and (PanesTinted = AskedTint) then Exit;
   BeginShared;
-  if BringTheme(Name) then TellOthers(Name, PanesTinted);
-end;
-
-resourcestring
-  SStartAgain = 'The program has to start again to show the theme "%s".' + sLineBreak + sLineBreak +
-    'Start it again now?';
-
-var
-  NextStart: string;           // the parameters the program is started with again at its end, '' when it is not
-
-// Param is Name=<value>
-function IsParam(const Param, Name: string): Boolean;
-begin
-  Result := SameText(Copy(Param, 1, Length(Name) + 1), Name + '=');
-end;
-
-function ThemeUi_Param(const Name: string): string;
-var
-  I: Integer;
-begin
-  Result := '';
-  for I := 1 to ParamCount do
-    if IsParam(ParamStr(I), Name) then Result := Copy(ParamStr(I), Length(Name) + 2, MaxInt);
-end;
-
-function ThemeUi_SetTheme(const Name: string; Options: TThemeOptions; Ask: Boolean): Boolean;
-const
-  ThemeName = 'theme';
-  Names: array[TThemeOption] of string = ('tint', 'messages', 'border');
-var
-  Params: string;
-  Option: TThemeOption;
-  I: Integer;
-  Own: Boolean;
-  Msg: TMsg;
-begin
-  Result := (PaletteOf(Name) >= 0) or SameText(Name, SystemName);
-  if Result and Ask then Result := MessageDlg(Format(SStartAgain, [Name]), mtConfirmation, [mbYes, mbNo], 0) = mrYes;
-  if not Result then Exit;
-  Params := Format('"%s=%s"', [ThemeName, Name]);
-  for Option := Low(Option) to High(Option) do
-    Params := Params + Format(' %s=%d', [Names[Option], Ord(Option in Options)]);
-  for I := 1 to ParamCount do
-  begin
-    Own := IsParam(ParamStr(I), ThemeName);
-    for Option := Low(Option) to High(Option) do Own := Own or IsParam(ParamStr(I), Names[Option]);
-    if not Own then Params := Params + ' "' + ParamStr(I) + '"';
-  end;
-  if Application.MainForm <> nil then Application.MainForm.Close else Application.Terminate;
-  // the main form and the program's terminate procedures can refuse the end: without one there is no WM_QUIT
-  Result := Application.Terminated or PeekMessage(Msg, 0, WM_QUIT, WM_QUIT, PM_NOREMOVE);
-  if not Result then Exit;
-  NextStart := Params;
-  TellOthers(Name, toTinted in Options);
-end;
-
-// once the forms are gone: what they keep at their end is there for the new start
-procedure StartAgain;
-begin
-  if NextStart <> '' then
-    ShellExecute(0, nil, PChar(ParamStr(0)), PChar(NextStart), nil, SW_SHOWNORMAL);
+  if BringTheme(Name) then TellOthers(Name);
 end;
 
 procedure ThemeUi_SetCaptions(Value: Boolean);
@@ -9967,6 +9942,7 @@ var
   I: Integer;
 begin
   EndShared;
+  FreeAndNil(ThemeMenus);
   DropTheme;                   // the VCL's units end after this one: see Take and DrawPart
   KnownImages.Free;
   for I := 0 to High(Brushes) do DeleteObject(Brushes[I].Handle);
@@ -9991,6 +9967,5 @@ initialization
 
 finalization
   FreeAll;
-  StartAgain;
 
 end.

@@ -174,7 +174,9 @@ type
 var
   frmMain: TfrmMain;
 
-// False: the command line's parameter Name is 0
+// The value of the command line's parameter Name=<value>, '' without it
+function Param(const Name: string): string;
+// False: it is 0
 function IsOn(const Name: string): Boolean;
 
 implementation
@@ -185,9 +187,19 @@ uses
 {$R *.dfm}
 
 
+function Param(const Name: string): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to ParamCount do
+    if SameText(Copy(ParamStr(I), 1, Length(Name) + 1), Name + '=') then
+      Result := Copy(ParamStr(I), Length(Name) + 2, MaxInt);
+end;
+
 function IsOn(const Name: string): Boolean;
 begin
-  Result := ThemeUi_Param(Name) <> '0';
+  Result := Param(Name) <> '0';
 end;
 
 { TfrmMain }
@@ -203,7 +215,6 @@ var
   Options: TThemeOptions;
 begin
   ThemeUi_FillMenu(pmThemes.Items, ApplyTheme);
-  ThemeUi_ShareTheme(IsOn('share'), ApplyTheme);
   AddCaptionButtons;
   ThemeUi_GetThemes(cbTheme.Items);
   Options := [];
