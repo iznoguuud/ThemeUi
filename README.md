@@ -8,6 +8,8 @@
 
 **Extremely optimized, fast and flicker free**: [how](#fast-and-flicker-free).
 
+All of it in short: [the highlights](HIGHLIGHTS.md).
+
 ![The demo in the theme Dark](.screenshots/dark.png)
 
 ## Quick start
