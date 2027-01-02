@@ -179,6 +179,9 @@ type
     procedure MenuMessage(Wnd: HWND; Msg: UINT; LParam: LPARAM); virtual;
     // Form's window is there and has had another theme, or is new in one with colours
     procedure TakeWindow(Form: TCustomForm); virtual;
+    // Form was given a menu, or lost it, after it was shown, and its title is not as it has to be: FitTitle makes it so
+    function IsTitleLate(Form: TCustomForm): Boolean; virtual;
+    procedure FitTitle(Form: TCustomForm); virtual;
     // over the frame Windows drew round the menu Wnd (DC: the window's)
     procedure MenuFrame(DC: HDC; Wnd: HWND); virtual;
     // after the window of a task dialog, Wnd, has handled a message
@@ -363,6 +366,7 @@ const
   ShortcutGap = 32;           // between the text and the shortcut
   SwatchSize = 14;            // of a theme's colours in a menu
   GridHeader = 20;            // the height of a grid's first row
+  Radius = 4;                 // of every rounded corner
   MarkLeft = 4;               // before a check list's check boxes: clear of the bar of the selected row
   CheckGap = 2;               // between two of them
   CS_DROPSHADOW = $00020000;
@@ -586,6 +590,7 @@ type
     FPainting: Boolean;
   protected
     function Own: Boolean; virtual; abstract;
+    function IsPlain(const R: TRect): Boolean; virtual;         // there is only its Color at R
     procedure WndProc(var Message: TMessage); override;
   end;
 
@@ -599,6 +604,7 @@ type
   TGroupBoxHook = class(TGroundHook)
   protected
     function Own: Boolean; override;
+    function IsPlain(const R: TRect): Boolean; override;
     procedure Paint(DC: HDC); override;
   end;
 
@@ -1867,17 +1873,22 @@ begin
   Result.hbrBack := BrushOf(Color);
 end;
 
+// Form's menu bar does not have its ground yet: a new menu, or one the VCL has made again
+function NeedsBar(Form: TCustomForm): Boolean;
+var
+  Now: TMenuInfo;
+begin
+  Now := GroundInfo(Painter.BarColor);
+  Result := (Form.Menu <> nil) and Form.HandleAllocated and GetMenuInfo(Form.Menu.Handle, Now) and
+    (Now.hbrBack <> GroundInfo(Painter.BarColor).hbrBack);
+end;
+
 // Form's menu bar on its ground, drawn again only when its menu does not have it yet: the VCL calls for this at
 // each change of any item, one in a closed submenu too, and draws a bar whose own items changed itself
 procedure ShowBar(Form: TCustomForm);
-var
-  Info, Now: TMenuInfo;
 begin
-  if (Form.Menu = nil) or not Form.HandleAllocated then Exit;
-  Info := GroundInfo(Painter.BarColor);
-  Now := Info;
-  if GetMenuInfo(Form.Menu.Handle, Now) and (Now.hbrBack = Info.hbrBack) then Exit;
-  SetMenuInfo(Form.Menu.Handle, Info);
+  if not NeedsBar(Form) then Exit;
+  SetMenuInfo(Form.Menu.Handle, GroundInfo(Painter.BarColor));
   DrawMenuBar(Form.Handle);
 end;
 
@@ -3301,6 +3312,11 @@ end;
 
 { TGroundHook }
 
+function TGroundHook.IsPlain(const R: TRect): Boolean;
+begin
+  Result := False;
+end;
+
 // the controls on it, a tab control's pages too, have it paint their ground, by the messages for it and WM_PRINTCLIENT
 procedure TGroundHook.WndProc(var Message: TMessage);
 var
@@ -3327,7 +3343,9 @@ begin
         if not FPainting and (WindowFromDC(DC) <> TWinControl(FControl).Handle) then
         begin
           // in one piece on the window of a control: the VCL's own frame of a group box would be seen before ours
-          if GetClipBox(DC, R) <> NULLREGION then
+          if GetClipBox(DC, R) = NULLREGION then R := Rect(0, 0, 0, 0);
+          if IsPlain(R) then Fill(DC, R, TControlAccess(FControl).Color)
+          else if not IsRectEmpty(R) then
           begin
             FPainting := True;   // a graphic control on it asks for its ground too
             B := BeginBuffer(DC, R);
@@ -3365,6 +3383,23 @@ end;
 function TGroupBoxHook.Own: Boolean;
 begin
   Result := Painter.OwnControls;
+end;
+
+// Inside its frame, under its caption and beside its labels, as most controls are: an edit field asks for its ground a
+// dozen times for one painting, each of which would be that of the whole box. Not for a class that can paint more
+function TGroupBoxHook.IsPlain(const R: TRect): Boolean;
+var
+  Box: TWinControl;
+  Common: TRect;
+  I: Integer;
+begin
+  Box := TWinControl(FControl);
+  Result := ((Box.ClassType = TGroupBox) or (Box.ClassType = TRadioGroup)) and (R.Left >= Radius) and
+    (R.Top >= 2 * Abs(TControlAccess(Box).Font.Height)) and (R.Right <= Box.Width - Radius) and
+    (R.Bottom <= Box.Height - Radius);
+  for I := 0 to Box.ControlCount - 1 do
+    Result := Result and ((Box.Controls[I] is TWinControl) or not Box.Controls[I].Visible or
+      not IntersectRect(Common, R, Box.Controls[I].BoundsRect));
 end;
 
 procedure TGroupBoxHook.Paint(DC: HDC);
@@ -5633,12 +5668,20 @@ begin
   begin
     if FKept then ForParts(Form, SelectAgain);
     FKept := False;
-    if FTaken then TakeLate;
+    if FTaken then
+    begin
+      TakeLate;
+      if (Form.Menu <> nil) and not Form.Menu.OwnerDraw then TakeMenu(Form);
+      if Painter.IsTitleLate(Form) then Painter.FitTitle(Form);
+      ShowBar(Form);
+    end;
     Exit;
   end;
   if (Message.Msg = CM_CONTROLLISTCHANGE) and (Message.LParam <> 0) and FTaken then AddLate(TControl(Message.WParam));
-  // the bar is drawn first for a menu the form was given later
-  if (Message.Msg = WM_NCPAINT) and FTaken and (Form.Menu <> nil) and not Form.Menu.OwnerDraw then TakeMenu(Form);
+  // Windows paints the frame as a menu comes or goes: the theme follows once that is over, as a menu made again in the
+  // midst of it is lost
+  if (Message.Msg = WM_NCPAINT) and FTaken and (Painter.IsTitleLate(Form) or NeedsBar(Form)) then
+    PostMessage(Form.Handle, LateMessage, 0, 0);
   // the first message of a change of the DPI: the controls are told before the form and after it, which selects the
   // texts. That is made up for once all of it is over
   if (Message.Msg = WM_GETDPISCALEDSIZE) and FTaken and not FKept then
@@ -5714,7 +5757,6 @@ const
   LightMenuTint = 0.12;       // ... and of its menus
   CheckTint = 0.12;           // how much of the accent colour the ground of a checked button has
 
-  Radius = 4;                 // of every rounded corner
   GroupLead = 8;              // before a group box's caption, as the VCL has it
   GroupGap = 3;               // between its caption and the line beside it
   BarInset = 4;               // beside the form's own tool bar
@@ -5962,6 +6004,8 @@ type
     procedure MenuBarItem(DC: HDC; const R: TRect; Open: Boolean); override;
     procedure MenuMessage(Wnd: HWND; Msg: UINT; LParam: LPARAM); override;
     procedure TakeWindow(Form: TCustomForm); override;
+    function IsTitleLate(Form: TCustomForm): Boolean; override;
+    procedure FitTitle(Form: TCustomForm); override;
     procedure MenuFrame(DC: HDC; Wnd: HWND); override;
     procedure TaskMessage(Wnd: HWND; Msg: UINT; WParam: WPARAM); override;
     procedure Arrow(DC: HDC; X, Y: Integer; Down: Boolean; Color: TColor; Dpi: Integer = 96); override;
@@ -6830,6 +6874,35 @@ begin
   end
   else
     NewBorder(Form);
+end;
+
+function TThemePainter.IsTitleLate(Form: TCustomForm): Boolean;
+begin
+  Result := False;
+end;
+
+procedure TThemePainter.FitTitle(Form: TCustomForm);
+begin
+end;
+
+// a title row goes with a menu: see TakeTitle
+function TColorPainter.IsTitleLate(Form: TCustomForm): Boolean;
+begin
+  Result := FTitleColored and (Form.Parent = nil) and (TFormAccess(Form).BorderStyle = bsSizeable) and
+    not (csDestroying in Form.ComponentState) and not IsDialog(Form) and (CaptionOf(Form) = nil) and
+    ((Form.Menu <> nil) <> (TitleRowOf(Form) <> nil));
+end;
+
+procedure TColorPainter.FitTitle(Form: TCustomForm);
+begin
+  if Form.Menu <> nil then TakeTitle(Form)
+  else
+  begin
+    inherited TakeWindow(Form);
+    TakeWindow(Form);
+  end;
+  PaintAll(Form.Handle);
+  ShowCaptionBar(Form);
 end;
 
 // its title bar in the theme's colours, and the line round it
@@ -9631,18 +9704,20 @@ var
   Form: TCustomForm;
   Hook: TFormHook;
   Resized: Boolean;
+  Name: string;
 begin
   Focused := FocusedControl;
-  if NextTheme <> '' then
+  Name := NextTheme;
+  NextTheme := '';             // one that is asked for from now on comes after this one
+  if Name <> '' then
   begin
-    Resized := Painter.OwnControls <> (PaletteOf(NextTheme) >= 0);
+    Resized := Painter.OwnControls <> (PaletteOf(Name) >= 0);
     for I := 0 to Screen.CustomFormCount - 1 do
     begin
       Hook := TFormHook(PartOf(Screen.CustomForms[I], TFormHook));
       if Hook <> nil then Hook.TakeBack(Resized);
     end;
-    TakeTheme(NextTheme);
-    NextTheme := '';
+    TakeTheme(Name);
   end;
   // the VCL keeps what it has opened of Windows' styles
   {$IFDEF UNICODE} StyleServices.ApplyThemeChange; {$ELSE} ThemeServices.ApplyThemeChange; {$ENDIF}

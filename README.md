@@ -339,7 +339,6 @@ The DPI is Windows' own for that window, not the form's `PixelsPerInch`: Delphi 
 
 ## Limits
 
-- A main menu that a form gets after it was shown is in the theme's colours, but under Windows' title bar, until the next theme comes.
 - These stay as Windows draws them, light in the dark themes too: the message boxes of a DLL or of another thread, those of `MessageBox` with a help button or an icon of the program's own, the calendar a date field opens, a form's own scroll bars, and the selected text in an edit field.
 - The dark styles of Windows' controls have no documentation, so a later Windows can change them.
 - RAD Studio's VCL styles are not used, and not meant to be used with it.
