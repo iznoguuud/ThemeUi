@@ -1362,13 +1362,19 @@ begin
   if Result = 0 then Result := Screen.PixelsPerInch;
 end;
 
-// the DPI for a popup menu opened at P
+// that of the monitor at P
 function DpiAt(const P: TPoint): Integer;
 var
   X, Y: UINT;
 begin
   if Assigned(MonitorDpi) and (MonitorDpi(Screen.MonitorFromPoint(P).Handle, 0, X, Y) = S_OK) then Result := Y
   else Result := Screen.PixelsPerInch;
+end;
+
+// GetSystemMetrics, which tells those for the system's DPI alone, for Dpi
+function MetricAt(Index, Dpi: Integer): Integer;
+begin
+  if Assigned(MetricsForDpi) then Result := MetricsForDpi(Index, Dpi) else Result := GetSystemMetrics(Index);
 end;
 
 // the border of the window Wnd drawn by Draw: Width px all round, or with 0 all but its client area
@@ -1800,8 +1806,7 @@ begin
   // Windows adds its check column to an owner-drawn item: this at 96 dpi, more at a larger DPI, but less than the
   // metric is there, and for a popup menu at the DPI of its owner. An item is a little too wide then, but its text
   // never cut off
-  if Assigned(MetricsForDpi) then Dec(W, MetricsForDpi(SM_CXMENUCHECK, 96) - 1)
-  else Dec(W, GetSystemMetrics(SM_CXMENUCHECK) - 1);
+  Dec(W, MetricAt(SM_CXMENUCHECK, 96) - 1);
 end;
 
 { TThemeItem }
@@ -7490,10 +7495,13 @@ begin
   end;
 end;
 
-// of the frame by which a window is sized, with what Windows has round it since Vista
-function SizeFrame: Integer;
+// of the frame by which a window is sized, with what Windows has round it since Vista, on the monitor that has Area
+function SizeFrame(const Area: TRect): Integer;
+var
+  Dpi: Integer;
 begin
-  Result := GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+  Dpi := DpiAt(CenterPoint(Area));
+  Result := MetricAt(SM_CXSIZEFRAME, Dpi) + MetricAt(SM_CXPADDEDBORDER, Dpi);
 end;
 
 // Form's window with this Style, Width x Height px: its limits are as much larger or smaller
@@ -7516,6 +7524,7 @@ const
 var
   Row: TTitleRow;
   Caption: TDialogCaption;
+  Frame: Integer;
   C: TRect;
   I: Integer;
   Style: Longint;
@@ -7546,7 +7555,8 @@ begin
   begin
     // as Windows places a maximized window: its frame is off the screen
     C := Screen.MonitorFromWindow(Form.Handle).WorkareaRect;
-    InflateRect(C, SizeFrame, SizeFrame);
+    Frame := SizeFrame(C);
+    InflateRect(C, Frame, Frame);
     SetWindowPos(Form.Handle, 0, C.Left, C.Top, C.Right - C.Left, C.Bottom - C.Top,
       SWP_FRAMECHANGED or SWP_NOZORDER or SWP_NOACTIVATE);
   end
@@ -7834,7 +7844,8 @@ begin
   Dec(X, W.Left);
   Dec(Y, W.Top);
   if HasCaption(Form) then Result := EdgeHit(Form, X, Y, W.Right - W.Left, W.Bottom - W.Top)
-  else if not IsZoomed(Form.Handle) and (Y < GetSystemMetrics(SM_CYSIZEFRAME)) then Result := HTTOP;
+  else if not IsZoomed(Form.Handle) and (Y < MetricAt(SM_CYSIZEFRAME, ThemeUi_DpiOf(Form.Handle))) then
+    Result := HTTOP;
   TitlePlaces(Form, Row, Items);
   if not PtInRect(Row, Point(X, Y)) then
   begin
@@ -8190,16 +8201,19 @@ begin
       end;
     WM_WINDOWPOSCHANGING:
       // Windows has a maximized window without WS_CAPTION cover the taskbar. Its frame is off the screen but at the
-      // top, where the client area begins
+      // top, where the client area begins. The VCL can set the size alone: on another monitor the form gets its least
+      // one, which is still for the DPI of the former one
       with PWindowPos(Message.LParam)^ do
-        if IsZoomed(Form.Handle) and not IsIconic(Form.Handle) and (flags and (SWP_NOMOVE or SWP_NOSIZE) = 0) then
+        if IsZoomed(Form.Handle) and not IsIconic(Form.Handle) and (flags and SWP_NOSIZE = 0) then
         begin
-          R := Screen.MonitorFromRect(Rect(x, y, x + cx, y + cy)).WorkareaRect;
+          if flags and SWP_NOMOVE = 0 then R := Rect(x, y, x + cx, y + cy) else GetWindowRect(Form.Handle, R);
+          flags := flags and not SWP_NOMOVE;
+          R := Screen.MonitorFromRect(R).WorkareaRect;
           // a taskbar that hides itself comes up only when the client area leaves it a pixel
           Taskbar.cbSize := SizeOf(Taskbar);
           if SHAppBarMessage(ABM_GETSTATE, Taskbar) and ABS_AUTOHIDE <> 0 then Dec(R.Bottom);
           if HasCaption(Form) then Frame := 0
-          else Frame := SizeFrame - GetSystemMetrics(SM_CXBORDER);
+          else Frame := SizeFrame(R) - GetSystemMetrics(SM_CXBORDER);
           x := R.Left - Frame;
           y := R.Top;
           cx := R.Right - R.Left + 2 * Frame;
