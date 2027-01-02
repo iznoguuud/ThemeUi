@@ -7949,6 +7949,17 @@ begin
     Result := Hits[Ord(Y >= H - Edge) - Ord(Y < Edge), Ord(X >= W - Edge) - Ord(X < Edge)];
 end;
 
+// The arrows at a dialog's edge, Hit as WM_NCHITTEST tells it: Windows shows them on a window with WS_THICKFRAME alone.
+// False: it is at none
+function ShowEdgeCursor(Hit: Integer): Boolean;
+const
+  Cursors: array[HTLEFT..HTBOTTOMRIGHT] of PChar = (IDC_SIZEWE, IDC_SIZEWE, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZENESW,
+    IDC_SIZENS, IDC_SIZENESW, IDC_SIZENWSE);
+begin
+  Result := (Hit >= HTLEFT) and (Hit <= HTBOTTOMRIGHT);
+  if Result then Windows.SetCursor(LoadCursor(0, Cursors[Hit]));
+end;
+
 // what is at X, Y of the screen in the title row or a dialog's caption, or at its edges, as WM_NCHITTEST tells it; 0:
 // none of it
 function TColorPainter.TitleHit(Form: TCustomForm; X, Y: Integer): Integer;
@@ -8197,6 +8208,13 @@ begin
       if (PWindowPos(Message.LParam)^.flags and SWP_SHOWWINDOW <> 0) and
         ((TitleRowOf(Form) <> nil) and not HasTitleRow(Form) or (CaptionOf(Form) <> nil) and not HasCaption(Form)) then
         CutTitle(Form, PWindowPos(Message.LParam)^);
+    WM_SETCURSOR:
+      begin
+        Result := (HWND(Message.WParam) = Form.Handle) and HasCaption(Form) and
+          ShowEdgeCursor(SmallInt(LoWord(Message.LParam)));
+        if Result then Message.Result := 1;
+        Exit;
+      end;
     WM_NCCALCSIZE, WM_NCPAINT, WM_NCACTIVATE, WM_PRINT, WM_ERASEBKGND, WM_NCMOUSEMOVE, WM_NCMOUSELEAVE,
       WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONUP: ;
   else
