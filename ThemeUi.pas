@@ -422,6 +422,7 @@ type
     procedure Take(var Message: TMessage); virtual;
     function TakeBarColor(const Message: TMessage): Boolean;
     procedure DrawListRow(var Message: TMessage; Ground: TColor; Items: TStrings; Mark: Integer = 0);
+    procedure SendOld(DC: HDC; Msg: Cardinal; LParam: LPARAM = 0);
     procedure WndProc(var Message: TMessage); virtual;
   public
     constructor Create(AOwner: TComponent); override;
@@ -532,9 +533,12 @@ type
   // the frame, and the selected rows with OwnControls
   TTreeViewHook = class(TFrameHook)
   private
+    procedure SetBuffered;
     procedure DrawRow(DC: HDC; Item: HTREEITEM; const Row: TRect);
   protected
     procedure WndProc(var Message: TMessage); override;
+  public
+    constructor Create(AOwner: TComponent); override;
   end;
 
   // a list, a tree or a grid: its ground while it is disabled, by its brush, which its frame and its scroll bars go by
@@ -554,7 +558,6 @@ type
   private
     procedure LeaveCovered(DC, Target: HDC);
   protected
-    procedure SendOld(DC: HDC; Msg: Cardinal; LParam: LPARAM = 0);
     procedure PaintOld(DC: HDC; Ground: TColor; Msg: Cardinal = WM_PAINT);
     procedure Paint(DC: HDC); virtual; abstract;
     procedure Finish(const B: TBuffer); virtual;      // what is left to do with the pixels
@@ -562,9 +565,9 @@ type
     procedure WndProc(var Message: TMessage); override;
   end;
 
-  // A disabled rich edit in a theme with colours: painted as an enabled one, then made fainter. Windows gives it the
-  // system's ground, and RAD Studio's VCL sets the system colours of the whole desktop while it paints one, to the
-  // theme's here
+  // A disabled rich edit. In a theme with colours it is painted as an enabled one, then made fainter: Windows gives it
+  // the system's ground. In System, and left out of a theme, it stays Windows' own, but not as RAD Studio's VCL paints
+  // it: that sets the system colours of the whole desktop meanwhile, to have its ground white
   TRichHook = class(TPaintedHook)
   private
     {$IFDEF UNICODE}
@@ -574,6 +577,7 @@ type
     procedure FitZoom;
     procedure PaintFainter(var Message: TMessage);
     {$ENDIF}
+    function Fainter: Boolean;
     function Own: Boolean;
   protected
     {$IFDEF UNICODE}
@@ -604,6 +608,7 @@ type
     FPainting: Boolean;
   protected
     function Own: Boolean; virtual; abstract;
+    procedure PaintWhole(DC: HDC);
     function IsPlain(const R: TRect): Boolean; virtual;         // there is only its Color at R
     function PaintsPart: Boolean; override;
     procedure WndProc(var Message: TMessage); override;
@@ -643,11 +648,15 @@ type
     procedure WndProc(var Message: TMessage); override;
   end;
 
-  // with OwnControls: a page of a tab control, of one colour. RAD Studio's VCL has Windows draw its ground, light, and
-  // either VCL has all of a page, with every control on it, painted anew at each size
+  // A page of a tab control, of one colour: its own with OwnControls, else that of Windows' style. The VCL has Windows
+  // draw its ground, for which Delphi 7's has the form draw its own there first, and has all of a page, with every
+  // control on it, painted anew at each size
   TPageHook = class(TThemeHook)
   private
     FKept: Boolean;              // the window class is without the styles that do the latter
+    FGround: TColor;             // what Windows draws, clNone: not asked for yet
+    function IsPlain: Boolean;
+    function Ground(Anew: Boolean): TColor;
     procedure KeepPainted;
   protected
     procedure Renew(Resized: Boolean); override;
@@ -692,6 +701,7 @@ type
     procedure TakeAround;
     procedure KeepHeight;
     procedure TakeOwnHeight;
+    procedure TakePlace(var Place: TWindowPos);
     procedure PlaceEdit;
     procedure Fit;
     function DrawsField: Boolean;
@@ -2109,6 +2119,18 @@ begin
   if (Painter = nil) or (Message.Msg = CM_RELEASE) or IsIdle then FOldProc(Message) else WndProc(Message);
 end;
 
+// a message of painting to the VCL, or to Windows, on DC
+procedure TThemeHook.SendOld(DC: HDC; Msg: Cardinal; LParam: LPARAM);
+var
+  M: TMessage;
+begin
+  FillChar(M, SizeOf(M), 0);
+  M.Msg := Msg;
+  M.WParam := WPARAM(DC);
+  M.LParam := LParam;
+  FOldProc(M);
+end;
+
 function TThemeHook.IsIdle: Boolean;
 begin
   Result := FColorsOnly and (not Painter.OwnControls or FLeftOut and not (Self is TFrameHook));
@@ -3094,6 +3116,20 @@ end;
 
 { TTreeViewHook }
 
+constructor TTreeViewHook.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  if TWinControl(AOwner).HandleAllocated then SetBuffered;
+end;
+
+// Windows paints it in one piece, else it is erased first. D7 Studio's VCL has it so already
+procedure TTreeViewHook.SetBuffered;
+const
+  Buffer = 4;                  // TVS_EX_DOUBLEBUFFER
+begin
+  FControl.Perform($112C {TVM_SETEXTENDEDSTYLE}, Buffer, Buffer);
+end;
+
 // the row's box, and on it its button, image and text where the tree puts them
 procedure TTreeViewHook.DrawRow(DC: HDC; Item: HTREEITEM; const Row: TRect);
 const
@@ -3152,7 +3188,14 @@ var
   B: TBuffer;
   Item: HTREEITEM;
 begin
+  // buffered it paints its ground too; a disabled one gets that of TPaneHook
+  if (Message.Msg = WM_ERASEBKGND) and FControl.Enabled then
+  begin
+    Message.Result := 1;
+    Exit;
+  end;
   inherited WndProc(Message);
+  if Message.Msg = WM_CREATE then SetBuffered;
   if not IsCustomDraw(Message) or FControl.Enabled and not Painter.OwnControls then Exit;
   Tree := TTreeViewAccess(FControl);
   CD := PNMCustomDraw(TWMNotify(Message).NMHdr);
@@ -3181,14 +3224,21 @@ end;
 
 { TRichHook }
 
-function TRichHook.Own: Boolean;
+// it has the theme's colours
+function TRichHook.Fainter: Boolean;
 begin
   Result := Painter.OwnControls and not FControl.Enabled and not LightNow;
 end;
 
+// it is painted here
+function TRichHook.Own: Boolean;
+begin
+  Result := {$IFDEF UNICODE} not FControl.Enabled {$ELSE} Fainter {$ENDIF};
+end;
+
 procedure TRichHook.WndProc(var Message: TMessage);
 begin
-  if not Own then FOldProc(Message)
+  if not Own or (Message.Msg = WM_ENABLE) and not Fainter then FOldProc(Message)
   else if Message.Msg <> WM_ENABLE then
     {$IFDEF UNICODE}
     inherited WndProc(Message);
@@ -3260,19 +3310,32 @@ var
   Wnd: HWND;
 begin
   Wnd := TWinControl(FControl).Handle;
-  if FTold <> Wnd then
+  if (FTold = Wnd) <> Fainter then
   begin
-    // one made disabled knows it by its style
-    FTold := Wnd;
-    SendOld(1, WM_ENABLE);
+    // one made disabled knows it by its style; after such a theme it is told that again
+    if Fainter then FTold := Wnd else FTold := 0;
+    SendOld(Ord(Fainter), WM_ENABLE);
   end;
   PaintOld(DC, TControlAccess(FControl).Color, WM_PRINTCLIENT);
 end;
 {$ENDIF}
 
 procedure TRichHook.Finish(const B: TBuffer);
+var
+  Face, Text: Integer;
+  Contrast: Single;
 begin
-  with TControlAccess(FControl) do ChangeGround(B, B.R, Color, Color, Opacity[True]);
+  if Fainter then
+  begin
+    with TControlAccess(FControl) do ChangeGround(B, B.R, Color, Color, Opacity[True]);
+    Exit;
+  end;
+  // Windows' own, on clBtnFace: on white, with the text as it is
+  Face := GetGValue(ColorToRGB(clBtnFace));
+  Text := GetGValue(ColorToRGB(clGrayText));
+  Contrast := 1;
+  if Face <> Text then Contrast := (GetGValue(ColorToRGB(clWindow)) - Text) / (Face - Text);
+  ChangeGround(B, B.R, clBtnFace, clWindow, Contrast);
 end;
 
 { TGridHook }
@@ -3413,18 +3476,6 @@ end;
 
 { TPaintedHook }
 
-// a message of painting to the VCL, or to Windows, on DC
-procedure TPaintedHook.SendOld(DC: HDC; Msg: Cardinal; LParam: LPARAM);
-var
-  M: TMessage;
-begin
-  FillChar(M, SizeOf(M), 0);
-  M.Msg := Msg;
-  M.WParam := WPARAM(DC);
-  M.LParam := LParam;
-  FOldProc(M);
-end;
-
 // the VCL's painting, or Windows' own, on Ground
 procedure TPaintedHook.PaintOld(DC: HDC; Ground: TColor; Msg: Cardinal);
 begin
@@ -3502,6 +3553,13 @@ begin
   Result := True;
 end;
 
+// all of it as the VCL or Windows draws it
+procedure TGroundHook.PaintWhole(DC: HDC);
+begin
+  SendOld(DC, WM_ERASEBKGND, LPARAM(DC));
+  SendOld(DC, WM_PAINT);
+end;
+
 // the controls on it, a tab control's pages too, have it paint their ground, by the messages for it and WM_PRINTCLIENT
 procedure TGroundHook.WndProc(var Message: TMessage);
 var
@@ -3511,7 +3569,9 @@ var
 begin
   case Message.Msg of
     WM_PAINT, WM_ERASEBKGND, WM_PRINTCLIENT:
-      if not Own then FOldProc(Message)
+      // what the VCL or Windows draws goes to the window in one piece too: they erase it first
+      if not Own and ((Message.Msg = WM_PRINTCLIENT) or (Message.Msg = WM_ERASEBKGND) and
+        (WindowFromDC(HDC(Message.WParam)) <> TWinControl(FControl).Handle)) then FOldProc(Message)
       else if Message.Msg = WM_PAINT then
       begin
         FPainting := True;
@@ -3560,7 +3620,7 @@ end;
 
 procedure TTabsHook.Paint(DC: HDC);
 begin
-  Painter.Tabs(DC, TCustomTabControl(FControl));
+  if Own then Painter.Tabs(DC, TCustomTabControl(FControl)) else PaintWhole(DC);
 end;
 
 { TGroupBoxHook }
@@ -3589,6 +3649,11 @@ end;
 
 procedure TGroupBoxHook.Paint(DC: HDC);
 begin
+  if not Own then
+  begin
+    PaintWhole(DC);
+    Exit;
+  end;
   PaintOld(DC, TControlAccess(FControl).Color);
   Painter.GroupBox(DC, TCustomGroupBox(FControl));
 end;
@@ -3707,12 +3772,43 @@ end;
 constructor TPageHook.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
+  FGround := clNone;
   KeepPainted;
 end;
 
 procedure TPageHook.Renew(Resized: Boolean);
 begin
+  FGround := clNone;
   KeepPainted;
+end;
+
+// it has one colour: Windows' style has had a page in shades before Windows 10
+function TPageHook.IsPlain: Boolean;
+begin
+  Result := Painter.OwnControls or (WindowsBuild >= 10240);
+end;
+
+// Anew: it can be another one since, as when the program has given the page a Color
+function TPageHook.Ground(Anew: Boolean): TColor;
+var
+  X, Y: Integer;
+  B: TBuffer;
+begin
+  if Painter.OwnControls then Result := TControlAccess(FControl).Color
+  else
+  begin
+    if Anew or (FGround = clNone) then
+    begin
+      // a pixel in the middle, as the VCL draws it
+      X := FControl.ClientWidth div 2;
+      Y := FControl.ClientHeight div 2;
+      B := BeginBuffer(0, Bounds(X, Y, 1, 1));
+      SendOld(B.DC, WM_ERASEBKGND, LPARAM(B.DC));
+      FGround := GetPixel(B.DC, X, Y);
+      EndBuffer(B);
+    end;
+    Result := FGround;
+  end;
 end;
 
 // of the window class, which all pages share
@@ -3723,8 +3819,8 @@ var
   Wnd: HWND;
   Style: Integer;
 begin
-  if not FKept and not Painter.OwnControls or not TWinControl(FControl).HandleAllocated then Exit;
-  FKept := Painter.OwnControls;
+  if not FKept and not IsPlain or not TWinControl(FControl).HandleAllocated then Exit;
+  FKept := IsPlain;
   Wnd := TWinControl(FControl).Handle;
   Style := GetClassLong(Wnd, GCL_STYLE);
   if FKept then Style := Style and not Styles else Style := Style or Styles;
@@ -3732,14 +3828,21 @@ begin
 end;
 
 procedure TPageHook.WndProc(var Message: TMessage);
+var
+  DC: HDC;
 begin
-  if not Painter.OwnControls or (Message.Msg <> WM_ERASEBKGND) and (Message.Msg <> WM_PRINTCLIENT) then
+  if (Message.Msg <> WM_ERASEBKGND) and (Message.Msg <> WM_PRINTCLIENT) or not IsPlain then
   begin
     inherited WndProc(Message);
     if Message.Msg = WM_CREATE then KeepPainted;
     Exit;
   end;
-  Fill(HDC(Message.WParam), FControl.ClientRect, TControlAccess(FControl).Color);
+  // the controls on it ask for it too, on their own windows
+  DC := HDC(Message.WParam);
+  Fill(DC, FControl.ClientRect, Ground((Message.Msg = WM_ERASEBKGND) and
+    (WindowFromDC(DC) = TWinControl(FControl).Handle)));
+  if (Message.Msg = WM_PRINTCLIENT) and not Painter.OwnControls then
+    TWinControlAccess(FControl).PaintControls(DC, nil);
   Message.Result := 1;
 end;
 
@@ -4088,8 +4191,23 @@ begin
   PlaceControls(TToolBar(FControl.Parent));
 end;
 
+// The bar gives the box the height of its row and puts it into the middle after that. Windows takes the height back, by
+// way of the one its font needs: the box would jump at each sizing of the bar. So it gets its last place at once
+procedure TToolComboHook.TakePlace(var Place: TWindowPos);
+var
+  R: TRect;
+begin
+  if (Place.flags and (SWP_NOMOVE or SWP_NOSIZE) <> 0) or not (FControl.Parent is TToolBar) or
+    (TComboBox(FControl).Style = csSimple) or (Place.cy <> TToolBar(FControl.Parent).ButtonHeight) then Exit;
+  GetWindowRect(Place.hwnd, R);
+  if Place.cy <= R.Bottom - R.Top then Exit;
+  Inc(Place.y, (Place.cy - (R.Bottom - R.Top)) div 2);
+  Place.cy := R.Bottom - R.Top;
+end;
+
 procedure TToolComboHook.WndProc(var Message: TMessage);
 begin
+  if Message.Msg = WM_WINDOWPOSCHANGING then TakePlace(PWindowPos(Message.LParam)^);
   Inc(FDepth);
   try
     if ((Message.Msg = WM_PAINT) or (Message.Msg = WM_ERASEBKGND)) and not DrawsField then FOldProc(Message)
