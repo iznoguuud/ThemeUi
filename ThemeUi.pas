@@ -13,12 +13,20 @@ unit ThemeUi;
 // The themes of a program: the menus, bars, lists, frames and buttons of all its forms, the VCL's own dialogs too,
 // drawn in a flat look in Windows' own colours (System), in the colours of a theme of Visual Studio 2026 or in those of
 // a theme of your own (ThemeUi_AddTheme, ThemeUi_AddThemes). The unit is named once, in the .dpr, before the forms'
-// units. ThemeUi_UseTheme chooses the theme before the first form is made. Without that call nothing is hooked or
-// drawn: the program is as without this unit.
+// units. ThemeUi_UseTheme chooses the theme, before the first form is made or in the running program. Without that call
+// nothing is hooked or drawn: the program is as without this unit.
 //
-// Each form is hooked as its window is made, its controls just before it is shown first (what is made later is not):
-// Hooks lists the controls and the class that hooks each. The hooks draw with Painter: a TThemePainter is System, a
-// TColorPainter, over it, the themes with colours of their own.
+// Each form is hooked as its window is made, its controls just before it is shown first, one that is made later before
+// it is painted (TFormHook.TakeLate): Hooks lists the controls and the class that hooks each. The hooks draw with
+// Painter: a TThemePainter is System, a TColorPainter, over it, the themes with colours of their own.
+//
+// Another theme in the running program (ChangeTheme): each form gives back what the theme gave its controls
+// (TFormHook.TakeBack), which a TOwnLook on each of them remembers, and takes the new painter's (TakeAll). The hooks
+// stay; what one has made by the painter it makes again in Renew. Those for the themes with colours alone are idle in
+// System. A form that is not shown takes the new theme as it is shown again.
+//
+// All running programs with this unit change together (TellOthers): the one where the theme is chosen writes it, its
+// colours and its tint, into memory they share, and posts a message to a window each of them has for that.
 //
 // In every theme:
 // - Menus: every TMenu of the form owner-drawn, the form's window procedure hooked (its menu bar) and the VCL's
@@ -138,6 +146,7 @@ type
     ArrowColor: TColor;                      // of those arrows
     ButtonGap: Integer;                      // what a tool button's box leaves of it at the left and the right
     ComboHeight: Integer;                    // of a combo box on a tool bar; 0: as it is
+    Separator: Integer;                      // the width of a tool bar's separator, when it has the default one
     PressedStrong: Boolean;                  // a button pressed, or with its menu open, has a strong box
     StatusLines: Boolean;                    // the lines along a status bar's top and between its panels
     FrameWidth: Integer;                     // of what Frame draws; round a list its ground fills the rest of the edge
@@ -167,6 +176,8 @@ type
     procedure MenuBarItem(DC: HDC; const R: TRect; Open: Boolean); virtual;
     // after the window of a menu, Wnd, has handled a message
     procedure MenuMessage(Wnd: HWND; Msg: UINT; LParam: LPARAM); virtual;
+    // Form's window is there and has had another theme, or is new in one with colours
+    procedure TakeWindow(Form: TCustomForm); virtual;
     // over the frame Windows drew round the menu Wnd (DC: the window's)
     procedure MenuFrame(DC: HDC; Wnd: HWND); virtual;
     // after the window of a task dialog, Wnd, has handled a message
@@ -208,14 +219,14 @@ type
   // The settings of ThemeUi_SetTint, ThemeUi_SetMessageDialogs and ThemeUi_SetBorder: in the set are those that are on
   TThemeOption = (toTinted, toMessageDialogs, toBorder);
   TThemeOptions = set of TThemeOption;
-  // Theme and Options as they are with what was chosen. RequiresRestart: the program has to start again for them
-  // (ThemeUi_SetTheme), else they are in force
-  TApplyThemeEvent = procedure(const Theme: string; Options: TThemeOptions; RequiresRestart: Boolean) of object;
+  // Theme and Options as they are with what was chosen: for ThemeUi_SetTint and ThemeUi_UseTheme, and for the program to
+  // keep. They can be in use already
+  TApplyThemeEvent = procedure(const Theme: string; Options: TThemeOptions) of object;
 
 // All themes as a submenu of Item, each with its colours, the one in use checked: Light, Dark, the others by their
 // names, System; under a line those of the TThemeOptions that are among Settings; all of it over the items Item has
-// already. Call it once, after the themes are added. OnApplyTheme comes with each choice. Another theme and the tint
-// require a restart, which is left to the event; the theme in use does not: one kept for the next start is taken back
+// already. Call it once, after the themes are added. OnApplyTheme comes with each choice. To bring another theme or the
+// tint is left to the event; the theme in use is there already: one kept for the next start is taken back
 procedure ThemeUi_FillMenu(Item: TMenuItem; OnApplyTheme: TApplyThemeEvent;
   Settings: TThemeOptions = [toTinted, toMessageDialogs, toBorder]);
 
@@ -229,14 +240,22 @@ procedure ThemeUi_AddTheme(const Name: string; Ground, Accent: TColor; Pane: TCo
 // the files left out, a line for each
 function ThemeUi_AddThemes(const Folder: string): string;
 
-// Before the first form is made: the hooks do not take back what they did to a control. False: there is no theme Name,
-// and nothing has changed
+// The theme for all forms, before the first one is made or in the running program. There it comes once the key or the
+// click that led here has been dealt with: Painter is the former theme's until then. Each form gets WM_SYSCOLORCHANGE
+// with it, as when Windows' own colours change. Call it with the theme in use for another ThemeUi_SetTint, or for
+// another theme of that name (ThemeUi_AddTheme); without one of these it does nothing then. The other running programs
+// take it too, unless ThemeUi_ShareTheme says otherwise. False: there is no theme Name, and nothing has changed
 function ThemeUi_UseTheme(const Name: string): Boolean;
 
-// Another theme in a running program, or other Options. The program starts again for it: the user is asked first, but
-// with Ask False. The main form is closed, and can refuse that; then the program is started with its own parameters and
-// theme=<Name>, tint=, messages= and border= (0 or 1), which it reads by ThemeUi_Param. False: there is no theme Name,
-// the user said no, or the program does not end
+// Whether this program takes the theme and the tint another program changes to, and gives the others its own: it does
+// without this call. They take the colours too of a theme they do not have. OnChange comes once this program has taken
+// one: the program keeps it for its next start, and shows it where it shows the theme
+procedure ThemeUi_ShareTheme(Value: Boolean; OnChange: TApplyThemeEvent = nil);
+
+// Another theme, or other Options, by a new start of the program: the user is asked first, but with Ask False. The main
+// form is closed, and can refuse that; then the program is started with its own parameters and theme=<Name>, tint=,
+// messages= and border= (0 or 1), which it reads by ThemeUi_Param. False: there is no theme Name, the user said no, or
+// the program does not end
 function ThemeUi_SetTheme(const Name: string; Options: TThemeOptions; Ask: Boolean = True): Boolean;
 // The value of the parameter Name=<value> of the program's command line, '' without it
 function ThemeUi_Param(const Name: string): string;
@@ -251,8 +270,8 @@ procedure ThemeUi_SetCaptions(Value: Boolean);
 procedure ThemeUi_SetBorder(Value: Boolean);
 
 // Whether the panes, dialogs and menus of a theme have a tint of the window's colour (they have it without this call),
-// or are white, in a dark theme too: its window alone is dark then; before ThemeUi_UseTheme. System and a light theme
-// with a grey window stay as they are
+// or are white, in a dark theme too: its window alone is dark then; from the next ThemeUi_UseTheme on. System and a
+// light theme with a grey window stay as they are
 procedure ThemeUi_SetTint(Value: Boolean);
 // True for a theme on which that has an effect
 function ThemeUi_CanTint(const Name: string): Boolean;
@@ -266,7 +285,8 @@ function ThemeUi_IsDark(const Name: string): Boolean;
 procedure ThemeUi_SetMessageDialogs(Value: Boolean);
 
 // The controls of these classes, with those in them, keep Windows' own colours in a theme that replaces them, a dark or
-// a tinted one, but for one that answers WM_SYSCOLORCHANGE with 1; for the forms shown first from then on
+// a tinted one, but for one that answers WM_SYSCOLORCHANGE with 1, which comes with each theme; for the forms shown
+// first from then on
 procedure ThemeUi_Exclude(const Classes: array of TControlClass);
 
 // For what draws itself, with any theme or none:
@@ -350,8 +370,12 @@ const
   GridHeader = 20;            // the height of a grid's first row
   MarkLeft = 4;               // before a check list's check boxes: clear of the bar of the selected row
   CheckGap = 2;               // between two of them
+  CS_DROPSHADOW = $00020000;
+  SM_CXPADDEDBORDER = 92;
   WM_DPICHANGED = $02E0;
   WM_DPICHANGED_BEFOREPARENT = $02E2;
+  WM_DPICHANGED_AFTERPARENT = $02E3;
+  WM_GETDPISCALEDSIZE = $02E4;
   CaptionPadX = 6;            // beside the widest text under a tool bar's images, in its button's box
   CaptionPadY = 10;           // over and under image and text together (Windows' own: 6)
   TBCDRF_NOBACKGROUND = $00400000;
@@ -384,8 +408,14 @@ type
   private
     FControl: TControl;
     FOldProc: TWndMethod;
+    FColorsOnly: Boolean;        // for the themes with colours: idle in System ...
+    FLeftOut: Boolean;           // ... and, but for a frame, while the control is left out of the theme (Dress)
+    function IsIdle: Boolean;
   protected
+    // the painter is another theme's; Resized: one with other sizes too, System after one with colours or the reverse
+    procedure Renew(Resized: Boolean); virtual;
     procedure Take(var Message: TMessage); virtual;
+    function TakeBarColor(const Message: TMessage): Boolean;
     procedure DrawListRow(var Message: TMessage; Ground: TColor; Items: TStrings; Mark: Integer = 0);
     procedure WndProc(var Message: TMessage); virtual;
   public
@@ -394,17 +424,34 @@ type
   end;
   TThemeHookClass = class of TThemeHook;
 
-  // a form: its menus, and its controls hooked as it is shown first
+  // a form: its menus, and its controls hooked as it is shown first, those made later as they come
   TFormHook = class(TThemeHook)
   private
-    FShown: Boolean;
+    FTaken: Boolean;             // its controls have the theme: from its first showing on
     FHidden: Boolean;            // shown, but not to be seen yet
-    procedure HookControls;
-    procedure HookComponents(Owner: TComponent);
+    FAgain: Boolean;             // the theme it takes next comes after another one
+    FRenew: Boolean;             // what has a window was told the colours of a former theme, hooked by it or not
+    FResized: Boolean;           // the theme it takes next has other sizes than the one it had
+    FKept: Boolean;              // KeepSelection's are to be selected again after a change of the DPI, by LateMessage
+    FLate: TList;                // controls that came after that, until TakeLate; nil: none came yet
+    procedure TakeForm;
+    procedure TakeAll(Control: TControl);
+    procedure TakePart(Part: TComponent);
+    procedure RenewPart(Part: TComponent);
+    procedure TakeBack(Resized: Boolean);
+    procedure GiveBack(Part: TComponent);
+    procedure FitPart(Part: TComponent);
+    procedure KeepSelection(Part: TComponent);
+    procedure SelectAgain(Part: TComponent);
+    procedure AddLate(Control: TControl);
+    procedure TakeLate;
     procedure ShowPainted(var Message: TMessage);
     procedure ShowNow;
   protected
+    procedure Notification(AComponent: TComponent; Operation: TOperation); override;
     procedure WndProc(var Message: TMessage); override;
+  public
+    destructor Destroy; override;
   end;
 
   // the size of a tool bar's buttons, hooked before the bar is shown first
@@ -421,8 +468,10 @@ type
     procedure TrackArrow(X, Y: Integer);
     procedure DrawEdges(DC: HDC; const R: TRect);
     procedure SetBuffered;
+    procedure FitRoom;
     function CaptionsBelow: Boolean;
   protected
+    procedure Renew(Resized: Boolean); override;
     procedure WndProc(var Message: TMessage); override;
   public
     constructor Create(AOwner: TComponent); override;
@@ -438,7 +487,10 @@ type
   protected
     function HasFrame: Boolean; virtual;
     function FrameSize: Integer; virtual;
+    procedure Renew(Resized: Boolean); override;
     procedure WndProc(var Message: TMessage); override;
+  public
+    constructor Create(AOwner: TComponent); override;
   end;
 
   TListBoxHook = class(TFrameHook)
@@ -456,11 +508,14 @@ type
   TListViewHook = class(TFrameHook)
   private
     FDrawn: Boolean;             // the program draws nothing in this painting
+    procedure FitMargins;
     procedure DrawMarks;
+    procedure KeepImages;
     procedure DrawColumns(DC: HDC; Top, Bottom: Integer);
     procedure DrawRow(DC: HDC; Row: Integer; Selected, Hot: Boolean);
     function DrawHeader(var Message: TMessage): Boolean;
   protected
+    procedure Renew(Resized: Boolean); override;
     procedure WndProc(var Message: TMessage); override;
   public
     constructor Create(AOwner: TComponent); override;
@@ -480,6 +535,7 @@ type
   private
     procedure TakeGround;
   protected
+    procedure Renew(Resized: Boolean); override;
     procedure WndProc(var Message: TMessage); override;
   public
     constructor Create(AOwner: TComponent); override;
@@ -526,6 +582,7 @@ type
   TStatusBarHook = class(TPaintedHook)
   protected
     procedure Paint(DC: HDC); override;
+    procedure WndProc(var Message: TMessage); override;
   end;
 
   // one that is the ground of the controls on it, painted here only when Own says so
@@ -574,8 +631,10 @@ type
   // either VCL has all of a page, with every control on it, painted anew at each size
   TPageHook = class(TThemeHook)
   private
+    FKept: Boolean;              // the window class is without the styles that do the latter
     procedure KeepPainted;
   protected
+    procedure Renew(Resized: Boolean); override;
     procedure WndProc(var Message: TMessage); override;
   public
     constructor Create(AOwner: TComponent); override;
@@ -584,6 +643,7 @@ type
   // a slider, whose thumb Windows draws blue, and its channel light
   TTrackHook = class(TThemeHook)
   protected
+    procedure Renew(Resized: Boolean); override;
     procedure WndProc(var Message: TMessage); override;
   end;
 
@@ -616,20 +676,25 @@ type
     FKeeping: Boolean;           // KeepHeight is at work
     procedure TakeList;
     procedure KeepHeight;
+    procedure TakeOwnHeight;
   protected
     procedure Paint(DC: HDC); override;
     procedure Finish(const B: TBuffer); override;
+    procedure Renew(Resized: Boolean); override;
     procedure WndProc(var Message: TMessage); override;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
   end;
 
-  // one Windows has no dark style for: its lightness is turned round too
+  // one Windows has no dark style for: in a dark theme its lightness is turned round too
   TTurnedHook = class(TTintedHook)
+  private
+    procedure FitFont;
   protected
     function Empty: TColor; override;
     procedure Change(Row: PPixels; Count: Integer); override;
+    procedure Renew(Resized: Boolean); override;
     procedure WndProc(var Message: TMessage); override;
   public
     constructor Create(AOwner: TComponent); override;
@@ -652,6 +717,7 @@ type
     FSeen: Boolean;              // one of the windows can be shown
     FFollowing: Boolean;         // Follow is at work: what it does sends messages it would be called for
     FHeld: Boolean;              // a mouse button is down on a bar: what is under the mouse stays so
+    FOff: Boolean;               // the bars are Windows' own: in System, and of a control left out of the theme
     function Ground: TColor;
     function Find(Kind: TBarKind; Style: Longint; out Info: TScrollBarInfo): Boolean;
     procedure Paint(Kind: TBarKind; DC: HDC; const Info: TScrollBarInfo);
@@ -695,12 +761,14 @@ type
   // colours it is given while it handles a message
   TDressHook = class(TThemeHook)
   private
-    FLight: Boolean;             // Windows' own colours: the control is left out
-    FBars: TBarCovers;           // nil for a form, and for one left out
+    FBars: TBarCovers;           // nil for a form, and for what has no window
+    FDarkStyle: Boolean;         // its window has Windows' dark style
     procedure SetStyle;
   protected
+    procedure Renew(Resized: Boolean); override;
     procedure WndProc(var Message: TMessage); override;
   public
+    constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
   end;
 
@@ -745,9 +813,34 @@ type
     procedure WndProc(var Message: TMessage); override;
   end;
 
+  // every popup menu of the program, one made later too, is drawn here
   TThemePopupList = class(TPopupList)
   protected
+    procedure Notify(Ptr: Pointer; Action: TListNotification); override;
     procedure WndProc(var Message: TMessage); override;
+  end;
+
+  // a colour a control had of its own, and the one the theme has given it, clNone for none; OfParent: its own one is
+  // its parent's
+  TOwnColor = record
+    Own, Given: TColor;
+    OfParent: Boolean;
+  end;
+
+  // On each control of a form with the theme: what it had of its own before the theme gave it something else, which is
+  // taken back for another theme. What the program has changed since stays
+  TOwnLook = class(TComponent)
+  private
+    FTaken: Boolean;                     // the control has its hooks
+    FColor, FInk: TOwnColor;             // its Color, that of its font
+    FSize: TPoint;                       // SizeOfLook's ...
+    FDpi: Integer;                       // ... with the form laid out for this DPI, 0: it has its own
+    FFitted, FFittedDpi: Integer;        // the width FitWidth gave last, and for which DPI
+    FStyle: Integer;                     // StyleOfLook's, -1: it has its own
+    FSelected: LRESULT;                  // what was selected in a combo box's text: TFormHook.KeepSelection
+    procedure TakeBack(Resized: Boolean);
+  public
+    constructor Create(AOwner: TComponent); override;
   end;
 
   // the image lists this unit remembers, as long as they are there
@@ -779,6 +872,7 @@ type
   TPanelAccess = class(TCustomPanel);
   TTreeViewAccess = class(TCustomTreeView);
   TGridAccess = class(TCustomGrid);
+  TFormAccess = class(TCustomForm);
 
 {$IFNDEF UNICODE}
 type
@@ -823,12 +917,14 @@ var
   WindowsSysColor: function(Index: Integer): DWORD; stdcall;          // GetSysColor and GetSysColorBrush, as they
   WindowsSysBrush: function(Index: Integer): HBRUSH; stdcall;         // are; nil: the program calls them itself
   PartData: array of record    // IsData's
-    Data: HTHEME;
+    Data: HTHEME;              // 0: the place is free
     Kind: TPartClass;
+    Count: Integer;            // how often it is open: Windows gives one handle for the same data
   end;
   TaskWnd: HWND;               // the window of a task dialog that handles a message, 0 for none
   OwnButton: TControl;         // the TBitBtn or TSpeedButton that paints itself, nil for none
   WindowsThemeData: function(Wnd: HWND; Classes: LPCWSTR): HTHEME; stdcall;   // OpenThemeData
+  WindowsCloseData: function(Data: HTHEME): HRESULT; stdcall;                 // CloseThemeData
   WindowsDrawPart: function(Data: HTHEME; DC: HDC; Part, State: Integer; const R: TRect; Clip: PRect): HRESULT;
     stdcall;                   // DrawThemeBackground
   WindowsPartColor: function(Data: HTHEME; Part, State, Prop: Integer; out Color: COLORREF): HRESULT;
@@ -874,6 +970,9 @@ var
   WindowDpi: function(Wnd: HWND): UINT; stdcall;
   MetricsForDpi: function(Index: Integer; Dpi: UINT): Integer; stdcall;
   MonitorDpi: function(Monitor: THandle; Kind: Integer; out X, Y: UINT): HRESULT; stdcall;
+  // of Windows 10, nil in an older one: AdjustWindowRectExForDpi
+  FrameForDpi: function(var R: TRect; Style: DWORD; Menu: BOOL; ExStyle: DWORD; Dpi: UINT): BOOL; stdcall;
+  LateMessage: UINT;           // to a form: what waits for it, controls for TFormHook.TakeLate
   // of Windows 8.1, nil in an older one: LogicalToPhysicalPointForPerMonitorDPI
   ScreenPoint: function(Wnd: HWND; var P: TPoint): BOOL; stdcall;
   WindowsBuild: DWORD;         // Windows' build number: 10240 is the first Windows 10
@@ -881,6 +980,9 @@ var
   PanesTinted: Boolean = True;     // ThemeUi_SetTint's
   WindowBorder: Boolean = True;    // ThemeUi_SetBorder's
   ThemedTasks: Boolean = True;     // ThemeUi_SetMessageDialogs's
+  ThemeShared: Boolean = True;     // ThemeUi_ShareTheme's
+  AskedTheme: string;              // the one in use, or on its way; '' too when there is another one of that name now
+  AskedTint: Boolean;              // the PanesTinted it was asked for with
   CreationHook: HHOOK;         // the thread's window creation, for the forms' and the menus' windows
   MenuOldProc: Pointer;        // the menus' window class's procedure
   BarOpen: Boolean;            // a menu of a menu bar is open ...
@@ -941,6 +1043,8 @@ function Tint(Color: TColor): TColor; forward;
 procedure TintPixels(Bits: PPixels; Count: Integer; Opaque: Boolean; Accent: TColor); forward;
 procedure PartButtonColors(State: Integer; out Outside, Inside, Edge, Ink: TColor); forward;
 function DrawPart(Data: HTHEME; DC: HDC; Part, State: Integer; const R: TRect; Clip: PRect): HRESULT; stdcall; forward;
+function PartOf(Owner: TComponent; Part: TComponentClass): TComponent; forward;
+function OwnColorOf(Control: TControl): TColor; forward;
 function TasksThemed: Boolean; forward;
 
 procedure Fill(DC: HDC; const R: TRect; Color: TColor);
@@ -1325,8 +1429,10 @@ begin
     Box(DC, R, False, BarColor);
 end;
 
+// the shadow is Windows' own: a theme with colours takes it from the window class
 procedure TThemePainter.MenuMessage(Wnd: HWND; Msg: UINT; LParam: LPARAM);
 begin
+  if Msg = WM_CREATE then SetClassLong(Wnd, GCL_STYLE, GetClassLong(Wnd, GCL_STYLE) or CS_DROPSHADOW);
 end;
 
 procedure TThemePainter.TaskMessage(Wnd: HWND; Msg: UINT; WParam: WPARAM);
@@ -1630,8 +1736,7 @@ begin
       toBorder: ThemeUi_SetBorder(FOption in Options);
     end;
   end;
-  if not Assigned(FOnApply) then Exit;
-  if FTheme <> '' then FOnApply(Theme, Options, not InUse) else FOnApply(Theme, Options, FOption = toTinted);
+  if Assigned(FOnApply) then FOnApply(Theme, Options);
 end;
 
 // the menu opens: the program can have changed a setting itself
@@ -1639,6 +1744,8 @@ procedure TThemeItem.InitiateAction;
 begin
   inherited InitiateAction;
   Checked := InUse;
+  // System leaves the message boxes and the border as they are
+  if FTheme = '' then Enabled := (FOption = toTinted) or (Painter <> nil) and Painter.OwnControls;
 end;
 
 // the window's ground in the accent colour, as Visual Studio has it; one with a colour has a small box in the corner
@@ -1874,7 +1981,29 @@ end;
 // (caFree) takes this hook with it: nothing is done with those
 procedure TThemeHook.Take(var Message: TMessage);
 begin
-  if (Painter = nil) or (Message.Msg = CM_RELEASE) then FOldProc(Message) else WndProc(Message);
+  if (Painter = nil) or (Message.Msg = CM_RELEASE) or IsIdle then FOldProc(Message) else WndProc(Message);
+end;
+
+function TThemeHook.IsIdle: Boolean;
+begin
+  Result := FColorsOnly and (not Painter.OwnControls or FLeftOut and not (Self is TFrameHook));
+end;
+
+procedure TThemeHook.Renew(Resized: Boolean);
+begin
+end;
+
+// A tool bar or a status bar has another Color: the VCL would make its window anew, which is painted here alone
+function TThemeHook.TakeBarColor(const Message: TMessage): Boolean;
+var
+  Bar: TWinControlAccess;
+begin
+  Result := Message.Msg = CM_COLORCHANGED;
+  if not Result then Exit;
+  Bar := TWinControlAccess(FControl);
+  Bar.Brush.Color := Bar.Color;
+  Bar.NotifyControls(CM_PARENTCOLORCHANGED);
+  Bar.Invalidate;
 end;
 
 destructor TThemeHook.Destroy;
@@ -1976,6 +2105,15 @@ begin
   TControlAccess(Bar).Resize;
 end;
 
+// Control is the one of its form that has the focus while the form is active, or that one is in it
+function HoldsFocus(Control: TWinControl): Boolean;
+var
+  Form: TCustomForm;
+begin
+  Form := GetParentForm(Control);
+  Result := (Form <> nil) and (Form.ActiveControl <> nil) and Control.ContainsControl(Form.ActiveControl);
+end;
+
 { TToolSizeHook }
 
 // The VCL takes a bar's old buttons away only after it has set the size of the new ones. With a drop-down button among
@@ -2004,7 +2142,7 @@ begin
     else if (Images <> nil) and (Images = KnownImages.FFor) then DisabledImages := KnownImages.FDisabled;
     {$IFDEF UNICODE}
     // clWindow, the default, is not in a form file: Delphi 7 loads the bar with it, RAD Studio with its parent's Color
-    if not ParentColor and (Parent <> nil) and (Color = TControlAccess(Parent).Color) then Color := clWindow;
+    if not ParentColor and (Parent <> nil) and (Color = OwnColorOf(Parent)) then Color := clWindow;
     {$ENDIF}
     // one style only: the VCL keeps 1 px for an edge
     if EdgeOuter <> esNone then
@@ -2012,10 +2150,6 @@ begin
       EdgeInner := esRaised;
       EdgeOuter := esNone;
     end;
-    // a separator's 1 px line has a middle only in an odd width (the default is 8)
-    for I := 0 to ButtonCount - 1 do
-      with Buttons[I] do
-        if (Style in [tbsSeparator, tbsDivider]) and (Width > 0) and not Odd(Width) then Width := Width - 1;
     // Windows makes them as wide as the widest text and the padding: the width in the form file has another padding
     if CaptionsBelow then ButtonWidth := 1
     // A text or an image given to a drop-down button before the bar was shown first has the VCL set the width of the
@@ -2028,13 +2162,25 @@ begin
           Break;
         end;
     if HandleAllocated then SetBuffered;
-    if Painter.ToolBarRoom(TToolBar(AOwner), Room) then
-    begin
-      NewBorder(TToolBar(AOwner));
-      TControlAccess(AOwner).AdjustSize;   // the bar's height with AutoSize
-    end;
+    if Painter.ToolBarRoom(TToolBar(AOwner), Room) then FitRoom;
     Invalidate;
   end;
+end;
+
+// the border is the painter's, and the bar's height with AutoSize
+procedure TToolBarHook.FitRoom;
+begin
+  NewBorder(TToolBar(FControl));
+  TControlAccess(FControl).AdjustSize;
+end;
+
+procedure TToolBarHook.Renew(Resized: Boolean);
+begin
+  if not Resized then Exit;
+  // made anew: the room round their texts is the painter's
+  if CaptionsBelow then TToolBar(FControl).ButtonWidth := 1;
+  FitRoom;
+  PlaceControls(TToolBar(FControl));
 end;
 
 procedure TToolBarHook.SetBuffered;
@@ -2215,6 +2361,7 @@ begin
       if CaptionsBelow then
         FControl.Perform(TB_SETPADDING, 0, MakeLParam(2 * (CaptionPadX + Painter.ButtonGap), CaptionPadY));
   end;
+  if TakeBarColor(Message) then Exit;
   if not IsCustomDraw(Message) then
   begin
     inherited WndProc(Message);
@@ -2252,6 +2399,20 @@ begin
 end;
 
 { TFrameHook }
+
+// the focus can be in a control that was made later, or that had no frame in another theme
+constructor TFrameHook.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  FActive := HoldsFocus(TWinControl(AOwner));
+end;
+
+procedure TFrameHook.Renew(Resized: Boolean);
+begin
+  if not Resized then Exit;
+  FActive := HoldsFocus(TWinControl(FControl));
+  NewBorder(TWinControl(FControl));
+end;
 
 function TFrameHook.HasFrame: Boolean;
 begin
@@ -2329,12 +2490,17 @@ begin
   if not FControl.Enabled then TakeGround;
 end;
 
+procedure TPaneHook.Renew(Resized: Boolean);
+begin
+  if not FControl.Enabled then TakeGround;
+end;
+
 // a tree is told its own, the others ask for the brush
 procedure TPaneHook.TakeGround;
 var
   Control: TWinControl;
 begin
-  if LightNow then Exit;
+  if LightNow or FLeftOut then Exit;
   Control := TWinControl(FControl);
   Control.Brush.Color := PaneColor(Control);
   if not Control.HandleAllocated then Exit;
@@ -2442,14 +2608,42 @@ begin
   else if FControl is TCheckListBox then DrawChecked(Message, PaneColor(List))
   else if Assigned(List.OnDrawItem) or not FStandard then DrawListRow(Message, PaneColor(List), nil)
   else DrawListRow(Message, PaneColor(List), List.Items);
+  // the marks have another size now: the VCL gives the rows their height again with this
+  if (Message.Msg = WM_DPICHANGED_AFTERPARENT) and (FControl is TCheckListBox) then
+    FControl.Perform(CM_FONTCHANGED, 0, 0);
 end;
 
 { TListViewHook }
 
+const
+  // the style the VCL gives its lists and trees
+  ViewStyle: PWideChar = {$IF Defined(UNICODE) or Declared(ExplorerThemeViews)} 'Explorer' {$ELSE} nil {$IFEND};
+
 constructor TListViewHook.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
-  if TListView(AOwner).HandleAllocated then DrawMarks;
+  if not TListView(AOwner).HandleAllocated then Exit;
+  FitMargins;
+  DrawMarks;
+end;
+
+// Windows gives the texts of a list that has never had a style of its own other margins than DrawRow: those of the
+// selected row would not be in line with the others
+procedure TListViewHook.FitMargins;
+var
+  Wnd: HWND;
+begin
+  if ViewStyle <> nil then Exit;
+  Wnd := TListView(FControl).Handle;
+  SetWindowTheme(Wnd, 'Explorer', nil);
+  SetWindowTheme(Wnd, nil, nil);
+end;
+
+// Windows makes its images again with this, then they are drawn
+procedure TListViewHook.Renew(Resized: Boolean);
+begin
+  inherited Renew(Resized);
+  if TListView(FControl).HandleAllocated then FControl.Perform(WM_THEMECHANGED, 0, 0);
 end;
 
 // the list's check marks: Windows makes images of its own ones
@@ -2477,6 +2671,18 @@ begin
     ImageList_Replace(Images, I, Bmp, 0);
     DeleteObject(Bmp);
   end;
+end;
+
+// Delphi 7's VCL tells the window of one change alone when an image list is its large and its small one: with another
+// handle, as after a change of the DPI, the window would have that of a list that is gone for the small images
+procedure TListViewHook.KeepImages;
+var
+  List: TListView;
+begin
+  List := TListView(FControl);
+  if (List.SmallImages <> nil) and (List.SmallImages = List.LargeImages) and List.SmallImages.HandleAllocated and
+    (HIMAGELIST(List.Perform(LVM_GETIMAGELIST, LVSIL_SMALL, 0)) <> List.SmallImages.Handle) then
+    List.Perform(LVM_SETIMAGELIST, LVSIL_SMALL, LPARAM(List.SmallImages.Handle));
 end;
 
 // the lines between the columns, below their header, in the place of Windows' light blue ones
@@ -2689,12 +2895,15 @@ begin
   if Painter.OwnControls and DrawHeader(Message) then Exit;
   List := TListView(FControl);
   CD := PNMLVCustomDraw(TWMNotify(Message).NMHdr);
+  if Message.Msg = WM_PAINT then KeepImages;
   // under what the program draws
   if not List.Enabled and IsCustomDraw(Message) and (CD^.nmcd.dwDrawStage = CDDS_PREPAINT) then
     Fill(CD^.nmcd.hdc, List.ClientRect, PaneColor(List));
   inherited WndProc(Message);
+  if Message.Msg = WM_CREATE then FitMargins;      // a window made anew
   // Windows has made its images anew
-  if (Message.Msg = WM_THEMECHANGED) or (Message.Msg = LVM_SETEXTENDEDLISTVIEWSTYLE) then DrawMarks;
+  if (Message.Msg = WM_THEMECHANGED) or (Message.Msg = LVM_SETEXTENDEDLISTVIEWSTYLE) or
+    (Message.Msg = WM_DPICHANGED_AFTERPARENT) then DrawMarks;
   if not IsCustomDraw(Message) then Exit;
   case CD^.nmcd.dwDrawStage of
     CDDS_PREPAINT:
@@ -2989,6 +3198,11 @@ end;
 
 { TStatusBarHook }
 
+procedure TStatusBarHook.WndProc(var Message: TMessage);
+begin
+  if not TakeBarColor(Message) then inherited WndProc(Message);
+end;
+
 procedure TStatusBarHook.Paint(DC: HDC);
 var
   Bar: TStatusBar;
@@ -3271,17 +3485,28 @@ end;
 constructor TPageHook.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
-  if TWinControl(AOwner).HandleAllocated then KeepPainted;
+  KeepPainted;
+end;
+
+procedure TPageHook.Renew(Resized: Boolean);
+begin
+  KeepPainted;
 end;
 
 // of the window class, which all pages share
 procedure TPageHook.KeepPainted;
+const
+  Styles = CS_HREDRAW or CS_VREDRAW;
 var
   Wnd: HWND;
+  Style: Integer;
 begin
-  if not Painter.OwnControls then Exit;
+  if not FKept and not Painter.OwnControls or not TWinControl(FControl).HandleAllocated then Exit;
+  FKept := Painter.OwnControls;
   Wnd := TWinControl(FControl).Handle;
-  SetClassLong(Wnd, GCL_STYLE, Integer(GetClassLong(Wnd, GCL_STYLE)) and not (CS_HREDRAW or CS_VREDRAW));
+  Style := GetClassLong(Wnd, GCL_STYLE);
+  if FKept then Style := Style and not Styles else Style := Style or Styles;
+  SetClassLong(Wnd, GCL_STYLE, Style);
 end;
 
 procedure TPageHook.WndProc(var Message: TMessage);
@@ -3297,6 +3522,12 @@ begin
 end;
 
 { TTrackHook }
+
+// Windows keeps a picture of the slider, which it draws anew with this
+procedure TTrackHook.Renew(Resized: Boolean);
+begin
+  if TWinControl(FControl).HandleAllocated then FControl.Perform(WM_THEMECHANGED, 0, 0);
+end;
 
 procedure TTrackHook.WndProc(var Message: TMessage);
 var
@@ -3407,6 +3638,36 @@ begin
   if FControl.Parent is TToolBar then PlaceControls(TToolBar(FControl.Parent));
 end;
 
+// the box can have got a new window while the hook was idle
+procedure TComboHook.Renew(Resized: Boolean);
+begin
+  if not TWinControl(FControl).HandleAllocated then Exit;
+  if not IsIdle and ((FList = nil) or (FList.Window = 0)) then TakeList;
+  if FList <> nil then
+  begin
+    FList.FOff := IsIdle;
+    FList.Follow(True);
+  end;
+  if not Resized or not (FControl.Parent is TToolBar) then Exit;
+  if IsIdle then TakeOwnHeight else KeepHeight;
+  PlaceControls(TToolBar(FControl.Parent));
+end;
+
+// The height the box has without a theme: what its font needs, or for one whose rows the program draws what that says
+procedure TComboHook.TakeOwnHeight;
+var
+  Field: TMeasureItemStruct;
+begin
+  FControl.Perform(CM_FONTCHANGED, 0, 0);
+  if GetWindowLong(TWinControl(FControl).Handle, GWL_STYLE) and (CBS_OWNERDRAWFIXED or CBS_OWNERDRAWVARIABLE) = 0 then
+    Exit;
+  FillChar(Field, SizeOf(Field), 0);
+  Field.CtlType := ODT_COMBOBOX;
+  Field.itemID := UINT(-1);
+  FControl.Perform(CN_MEASUREITEM, 0, LPARAM(@Field));
+  if Field.itemHeight > 0 then FControl.Perform(CB_SETITEMHEIGHT, WPARAM(-1), Field.itemHeight);
+end;
+
 destructor TComboHook.Destroy;
 begin
   FList.Free;
@@ -3473,14 +3734,21 @@ begin
   if FocusShown(Combo) then FocusLine(B.DC, Info.Item);
 end;
 
-// Size, in px at 96 dpi, at the DPI the form of Control is laid out for
-function ScaledFor(Control: TControl; Size: Integer): Integer;
+// the DPI the form of Control is laid out for
+function LaidOutFor(Control: TControl): Integer;
 var
   Form: TCustomForm;
 begin
   Form := GetParentForm(Control);
-  Result := Size;
-  if (Form <> nil) and (TForm(Form).PixelsPerInch > 0) then Result := ThemeUi_AtDpi(Size, TForm(Form).PixelsPerInch);
+  Result := 0;
+  if Form <> nil then Result := TForm(Form).PixelsPerInch;
+  if Result <= 0 then Result := 96;
+end;
+
+// Size, in px at 96 dpi, at that DPI
+function ScaledFor(Control: TControl; Size: Integer): Integer;
+begin
+  Result := ThemeUi_AtDpi(Size, LaidOutFor(Control));
 end;
 
 // On a tool bar the box is as high as the buttons: with each size, as when its list opens, Windows makes it as high as
@@ -3542,7 +3810,18 @@ end;
 constructor TTurnedHook.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
-  if TWinControl(AOwner).HandleAllocated then FControl.Perform(CM_FONTCHANGED, 0, 0);
+  if Painter.Dark then FitFont;
+end;
+
+// see WndProc
+procedure TTurnedHook.FitFont;
+begin
+  if TWinControl(FControl).HandleAllocated then FControl.Perform(CM_FONTCHANGED, 0, 0);
+end;
+
+procedure TTurnedHook.Renew(Resized: Boolean);
+begin
+  FitFont;
 end;
 
 // ClearType's edges, whose colours are for a dark text, are left out
@@ -3550,7 +3829,7 @@ procedure TTurnedHook.WndProc(var Message: TMessage);
 const
   Weights: array[Boolean] of Integer = (FW_NORMAL, FW_BOLD);
 begin
-  if Message.Msg = WM_SETFONT then
+  if (Message.Msg = WM_SETFONT) and Painter.Dark then
     with TControlAccess(FControl).Font do
       Message.WParam := WPARAM(KeptFont(Name, -Height, Weights[fsBold in Style], False));
   inherited WndProc(Message);
@@ -3563,7 +3842,7 @@ end;
 
 procedure TTurnedHook.Change(Row: PPixels; Count: Integer);
 begin
-  TurnPixels(Row, Count, True);
+  if Painter.Dark then TurnPixels(Row, Count, True);
   inherited Change(Row, Count);
 end;
 
@@ -3601,19 +3880,25 @@ begin
   end;
 end;
 
-constructor TBarCovers.Create(Control: TWinControl);
+// the window class Name, unless it is there already
+procedure NeedClass(Name: PChar; Proc: Pointer);
 var
   Cls: TWndClass;
 begin
-  inherited Create;
-  FControl := Control;
-  if GetClassInfo(HInstance, BarClass, Cls) then Exit;
+  if GetClassInfo(HInstance, Name, Cls) then Exit;
   FillChar(Cls, SizeOf(Cls), 0);
-  Cls.lpfnWndProc := @BarProc;
+  Cls.lpfnWndProc := Proc;
   Cls.hInstance := HInstance;
   Cls.hCursor := LoadCursor(0, IDC_ARROW);
-  Cls.lpszClassName := BarClass;
+  Cls.lpszClassName := Name;
   Windows.RegisterClass(Cls);
+end;
+
+constructor TBarCovers.Create(Control: TWinControl);
+begin
+  inherited Create;
+  FControl := Control;
+  NeedClass(BarClass, @BarProc);
 end;
 
 destructor TBarCovers.Destroy;
@@ -3708,13 +3993,14 @@ begin
   if FFollowing or (Own = 0) then Exit;
   Style := GetWindowLong(Own, GWL_STYLE);
   // most controls have no bar, and this comes with each of their paintings
-  if not FSeen and (Style and (WS_VSCROLL or WS_HSCROLL) = 0) and not (FControl is TScrollBar) then Exit;
+  if not FSeen and (FOff or (Style and (WS_VSCROLL or WS_HSCROLL) = 0) and not (FControl is TScrollBar)) then Exit;
   FFollowing := True;
   // painted again on another ground
   if Ground <> FGround then Raised := True;
   FGround := Ground;
   try
-    for Kind := dbVertical to dbHorizontal do Has[Kind] := (Style and WS_VISIBLE <> 0) and Find(Kind, Style, Now[Kind]);
+    for Kind := dbVertical to dbHorizontal do
+      Has[Kind] := not FOff and (Style and WS_VISIBLE <> 0) and Find(Kind, Style, Now[Kind]);
     Has[dbCorner] := Has[dbVertical] and Has[dbHorizontal];
     if Has[dbCorner] then
     begin
@@ -4032,9 +4318,15 @@ var
   R, Edge: TRect;
   Info: TScrollBarInfo;
   Saved: Integer;
+
+  function Off: Boolean;
+  begin
+    Result := (Painter = nil) or FOff;
+  end;
+
 begin
-  if Painter <> nil then BeforeMessage(Message);
-  if (Painter <> nil) and FOwnRows then
+  if not Off then BeforeMessage(Message);
+  if not Off and FOwnRows then
     case Message.Msg of
       WM_ERASEBKGND: Message.Result := 1;
       WM_PRINTCLIENT: PaintRows(HDC(Message.WParam));
@@ -4054,7 +4346,7 @@ begin
   else
     PassOn(Message);
   if Message.Msg = WM_NCDESTROY then FList := 0;
-  if (Painter = nil) or (FList = 0) then Exit;
+  if Off or (FList = 0) then Exit;
   case Message.Msg of
     // the list has the mouse while it is down: what is over its bar comes as if it were over its lines
     WM_MOUSEMOVE:
@@ -4092,6 +4384,23 @@ end;
 
 { TDressHook }
 
+// a form's own bars, which has no neighbours, stay Windows'
+constructor TDressHook.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  if (AOwner is TWinControl) and (TControl(AOwner).Parent <> nil) then FBars := TBarCovers.Create(TWinControl(AOwner));
+end;
+
+procedure TDressHook.Renew(Resized: Boolean);
+begin
+  if FBars <> nil then
+  begin
+    FBars.FOff := FLeftOut or not Painter.OwnControls;
+    FBars.Follow(True);
+  end;
+  SetStyle;
+end;
+
 destructor TDressHook.Destroy;
 begin
   FBars.Free;
@@ -4103,42 +4412,59 @@ var
   Before: Boolean;
 begin
   Before := LightNow;
-  LightNow := FLight;
+  LightNow := FLeftOut;
   if FBars <> nil then FBars.BeforeMessage(Message);
   try
     inherited WndProc(Message);
   finally
     LightNow := Before;
   end;
-  if FLight then Exit;
+  if FLeftOut then Exit;
   if FBars <> nil then FBars.AfterMessage(Message);
-  if Message.Msg = WM_CREATE then SetStyle;
+  if Message.Msg = WM_CREATE then
+  begin
+    FDarkStyle := False;       // that of a new window
+    SetStyle;
+  end;
 end;
 
-// By the names of Windows' own programs' styles, which no document tells; one it does not know changes nothing
+// By the names of Windows' own programs' styles, which no document tells; one it does not know changes nothing. In a
+// light theme after a dark one the style it had
 procedure TDressHook.SetStyle;
 var
   Wnd: HWND;
   Info: TComboInfo;
+  Dark: Boolean;
+
+  procedure Give(Wnd: HWND; Style: PWideChar; Light: PWideChar = nil);
+  begin
+    if not Dark then Style := Light;
+    SetWindowTheme(Wnd, Style, nil);
+  end;
+
 begin
   // a tool bar is drawn here, and would get other sizes with the style
-  if not Painter.Dark or (FControl is TToolBar) or not TWinControl(FControl).HandleAllocated then Exit;
+  if not (FControl is TWinControl) or (FControl is TToolBar) or not TWinControl(FControl).HandleAllocated then Exit;
+  Dark := Painter.Dark and not FLeftOut;
+  if Dark = FDarkStyle then Exit;
+  FDarkStyle := Dark;
   Wnd := TWinControl(FControl).Handle;
   if FControl is TCustomComboBox then
   begin
-    SetWindowTheme(Wnd, 'DarkMode_CFD', nil);
-    if not ReadCombo(FControl, Info) or (Info.List = 0) then Exit;
-    SetWindowTheme(Info.List, DarkStyle, nil);
+    Give(Wnd, 'DarkMode_CFD');
+    if ReadCombo(FControl, Info) and (Info.List <> 0) then Give(Info.List, DarkStyle);
   end
   else if FControl is TListView then
   begin
-    SetWindowTheme(Wnd, DarkStyle, nil);
-    SetWindowTheme(HWND(FControl.Perform(LVM_GETHEADER, 0, 0)), 'DarkMode_ItemsView', nil);
+    Give(Wnd, DarkStyle, ViewStyle);
+    Give(HWND(FControl.Perform(LVM_GETHEADER, 0, 0)), 'DarkMode_ItemsView');
   end
+  else if FControl is TCustomTreeView then
+    Give(Wnd, DarkStyle, ViewStyle)
   else if FControl is TProgressBar then
-    SetWindowTheme(Wnd, DarkBarStyle, nil)
+    Give(Wnd, DarkBarStyle)
   else
-    SetWindowTheme(Wnd, DarkStyle, nil);
+    Give(Wnd, DarkStyle);
 end;
 
 { TPanelHook }
@@ -4421,10 +4747,160 @@ begin
   Result := PartOf(Control, Hook) <> nil;
 end;
 
-// Control hooked, unless it is already: its window can be made anew
-procedure HookOnce(Control: TControl; Hook: TThemeHookClass);
+{ TOwnLook }
+
+constructor TOwnLook.Create(AOwner: TComponent);
 begin
-  if not HasHook(Control, Hook) then Hook.Create(Control);
+  inherited Create(AOwner);
+  FColor.Given := clNone;
+  FInk.Given := clNone;
+  FStyle := -1;
+end;
+
+function LookOf(Control: TControl): TOwnLook;
+begin
+  Result := TOwnLook(PartOf(Control, TOwnLook));
+  if Result = nil then Result := TOwnLook.Create(Control);
+end;
+
+// the hooks are on Control
+function IsHooked(Control: TControl): Boolean;
+begin
+  Result := LookOf(Control).FTaken;
+end;
+
+// Control's Color without the theme
+function OwnColorOf(Control: TControl): TColor;
+var
+  Look: TOwnLook;
+begin
+  Result := TControlAccess(Control).Color;
+  Look := TOwnLook(PartOf(Control, TOwnLook));
+  if (Look <> nil) and (Look.FColor.Given = Result) then Result := Look.FColor.Own;
+end;
+
+// Color is about to be given in the place of Now, which is the control's own when no theme gave it. False: it is that
+// already
+function Gives(var Kept: TOwnColor; Now, Color: TColor; OfParent: Boolean): Boolean;
+begin
+  Result := Now <> Color;
+  if not Result then Exit;
+  if (Kept.Given = clNone) or (Kept.Given <> Now) then
+  begin
+    Kept.Own := Now;
+    Kept.OfParent := OfParent;
+  end;
+  Kept.Given := Color;
+end;
+
+procedure GiveColor(Control: TControl; Ground: TColor);
+begin
+  with TControlAccess(Control) do
+    if Gives(LookOf(Control).FColor, Color, Ground, ParentColor) then Color := Ground;
+end;
+
+// the colour of Control's font
+procedure GiveInk(Control: TControl; Ink: TColor);
+begin
+  with TControlAccess(Control) do
+    if Gives(LookOf(Control).FInk, Font.Color, Ink, ParentFont) then Font.Color := Ink;
+end;
+
+// the sizes a theme gives: of a tool bar's buttons, a status bar's height, the width of what is on a tool bar; 1 for
+// what it leaves
+function SizeOfLook(Control: TControl): TPoint;
+begin
+  Result := Point(1, 1);
+  if Control is TToolBar then Result := Point(TToolBar(Control).ButtonWidth, TToolBar(Control).ButtonHeight)
+  else if Control is TStatusBar then Result.Y := Control.Height
+  else Result.X := Control.Width;
+end;
+
+procedure SetSizeOfLook(Control: TControl; const Size: TPoint);
+begin
+  if Control is TToolBar then
+  begin
+    TToolBar(Control).ButtonHeight := Size.Y;
+    TToolBar(Control).ButtonWidth := Size.X;
+  end
+  else if Control is TStatusBar then Control.Height := Size.Y
+  else Control.Width := Size.X;
+end;
+
+// once: from then on the form scales it with its DPI
+procedure GiveSize(Control: TControl; const Size: TPoint);
+var
+  Look: TOwnLook;
+begin
+  Look := LookOf(Control);
+  if Look.FDpi > 0 then Exit;
+  Look.FSize := SizeOfLook(Control);
+  Look.FDpi := LaidOutFor(Control);
+  SetSizeOfLook(Control, Size);
+end;
+
+// what else a theme gives: a tree its lines, RAD Studio's grid the drawing of its cells
+function StyleOfLook(Control: TControl): Integer;
+begin
+  {$IFDEF UNICODE}
+  if Control is TCustomGrid then Result := Ord(TGridAccess(Control).DrawingStyle) else
+  {$ENDIF}
+  Result := Ord(TTreeViewAccess(Control).ShowLines);
+end;
+
+procedure SetStyleOfLook(Control: TControl; Style: Integer);
+begin
+  {$IFDEF UNICODE}
+  if Control is TCustomGrid then TGridAccess(Control).DrawingStyle := TGridDrawingStyle(Style) else
+  {$ENDIF}
+  TTreeViewAccess(Control).ShowLines := Style <> 0;
+end;
+
+procedure GiveStyle(Control: TControl; Style: Integer);
+var
+  Look: TOwnLook;
+begin
+  Look := LookOf(Control);
+  if Look.FStyle < 0 then Look.FStyle := StyleOfLook(Control);
+  SetStyleOfLook(Control, Style);
+end;
+
+// Resized: the sizes and the styles too, which all themes with colours have alike
+procedure TOwnLook.TakeBack(Resized: Boolean);
+var
+  Control: TControlAccess;
+  Font: TFont;
+  Dpi: Integer;
+begin
+  Control := TControlAccess(Owner);
+  if (FColor.Given <> clNone) and (Control.Color = FColor.Given) then
+    if FColor.OfParent then Control.ParentColor := True else Control.Color := FColor.Own;
+  FColor.Given := clNone;
+  if (FInk.Given <> clNone) and (Control.Font.Color = FInk.Given) then
+  begin
+    Control.Font.Color := FInk.Own;
+    if FInk.OfParent and (Control.Parent <> nil) then
+    begin
+      Font := TControlAccess(Control.Parent).Font;
+      // the program can have given it another font since
+      if (Font.Name = Control.Font.Name) and (Font.Height = Control.Font.Height) and
+        (Font.Style = Control.Font.Style) then Control.ParentFont := True;
+    end;
+  end;
+  FInk.Given := clNone;
+  if not Resized then Exit;
+  Dpi := LaidOutFor(Control);
+  if FDpi > 0 then SetSizeOfLook(Control, Point(MulDiv(FSize.X, Dpi, FDpi), MulDiv(FSize.Y, Dpi, FDpi)));
+  FDpi := 0;
+  if FStyle >= 0 then SetStyleOfLook(Control, FStyle);
+  FStyle := -1;
+end;
+
+// Control hooked, unless it is already: its window can be made anew, and another theme have hooked it. ColorsOnly: the
+// hook is for the themes with colours
+procedure HookOnce(Control: TControl; Hook: TThemeHookClass; ColorsOnly: Boolean = False);
+begin
+  if not HasHook(Control, Hook) then Hook.Create(Control).FColorsOnly := ColorsOnly;
 end;
 
 // of a task dialog and all windows in it: what Windows draws in them asks for the theme's parts (InTask). Their texts
@@ -4556,18 +5032,16 @@ end;
 // what Windows paints. A control on a page that was not shown yet has no window: whether it has an edge is told once it
 // has one. Light: it is left out of the theme, but for a frame
 procedure DressField(Control: TWinControl; Light: Boolean);
-const
-  TurnHooks: array[Boolean] of TThemeHookClass = (TTintedHook, TTurnedHook);   // by Painter.Dark
 begin
   if Control.Parent = nil then Exit;
   if not Light then
-    if (Control is TCustomCheckBox) or (Control is TRadioButton) then TCheckHook.Create(Control)
-    else if Control is TTrackBar then TTrackHook.Create(Control)
-    else if (Control is TProgressBar) or (Control is TCustomUpDown) then TTintedHook.Create(Control)
-    else if Control is TCustomComboBox then TComboHook.Create(Control)
-    else if (Control is TDateTimePicker) or (Control is TCustomHotKey) then TurnHooks[Painter.Dark].Create(Control);
+    if (Control is TCustomCheckBox) or (Control is TRadioButton) then HookOnce(Control, TCheckHook, True)
+    else if Control is TTrackBar then HookOnce(Control, TTrackHook, True)
+    else if (Control is TProgressBar) or (Control is TCustomUpDown) then HookOnce(Control, TTintedHook, True)
+    else if Control is TCustomComboBox then HookOnce(Control, TComboHook, True)
+    else if (Control is TDateTimePicker) or (Control is TCustomHotKey) then HookOnce(Control, TTurnedHook, True);
   if (Control is TCustomComboBox) or (Control is TDateTimePicker) or HasHook(Control, TFrameHook) then Exit;
-  TFrameHook.Create(Control);
+  HookOnce(Control, TFrameHook, True);
   NewBorder(Control);
 end;
 
@@ -4580,15 +5054,14 @@ begin
   if not Painter.OnBar(Painter.BarColor) or (Control is TCustomForm) or (Control.Parent = nil) then Exit;
   if (Control is TCustomPanel) and TPanelAccess(Control).ParentBackground and
     (TPanelAccess(Control).BorderStyle = bsNone) and (TPanelAccess(Control).Color = Painter.BarColor) then
-    TPanelAccess(Control).Color := TControlAccess(Control.Parent).Color;
+    GiveColor(Control, TControlAccess(Control.Parent).Color);
   // drawn on its parent, whatever its Color is
   if (Control is TButtonControl) or (Control is TSpeedButton) then Ground := TControlAccess(Control.Parent).Color
   else Ground := TControlAccess(Control).Color;
   Ink := TControlAccess(Control).Font.Color;
   if not TControlAccess(Control).ParentFont and (Ink <> clWindowText) and (Ink <> clBtnText) or
     (IsDark(Ink) <> IsDark(Ground)) then Exit;
-  if IsDark(Ground) then TControlAccess(Control).Font.Color := clWhite
-  else TControlAccess(Control).Font.Color := clWindowText;
+  if IsDark(Ground) then GiveInk(Control, clWhite) else GiveInk(Control, clWindowText);
 end;
 
 // Control, with those in it, in a theme with colours, or left out of it (Light). A control left out has its
@@ -4596,53 +5069,51 @@ end;
 procedure Dress(Control: TControl; Light: Boolean);
 var
   I: Integer;
+  Ground: TColor;
+  Hook: TDressHook;
 begin
-  if HasHook(Control, TDressHook) then Exit;
   if not Light and IsExcluded(Control) then
     Light := (Control.Perform(WM_SYSCOLORCHANGE, 0, 0) = 0) and Painter.Tinted;
+  for I := 0 to Control.ComponentCount - 1 do
+    if Control.Components[I] is TThemeHook then TThemeHook(Control.Components[I]).FLeftOut := Light;
   if Light then
-    with TControlAccess(Control) do
-    begin
-      LightNow := True;
-      if ParentColor then Color := clBtnFace;
-      Color := ColorToRGB(Color);
-      Font.Color := ColorToRGB(Font.Color);
-      if not Enabled then Perform(CM_COLORCHANGED, 0, 0);   // its own ground again: see TPaneHook
-      LightNow := False;
-    end
+  begin
+    LightNow := True;
+    if TControlAccess(Control).ParentColor then Ground := clBtnFace else Ground := TControlAccess(Control).Color;
+    GiveColor(Control, ColorToRGB(Ground));
+    GiveInk(Control, ColorToRGB(TControlAccess(Control).Font.Color));
+    if not Control.Enabled then Control.Perform(CM_COLORCHANGED, 0, 0);   // its own ground again: see TPaneHook
+    LightNow := False;
+  end
   {$IFDEF UNICODE}
   // its cells would be as Windows' own lists
   else if Control is TCustomGrid then
-    TGridAccess(Control).DrawingStyle := gdsClassic
+    GiveStyle(Control, Ord(gdsClassic))
   {$ENDIF}
   // the ground of the field of Windows' dark combo box
   else if Painter.Dark and (Control is TCustomComboBox) and (TControlAccess(Control).Color = clWindow) then
-    TControlAccess(Control).Color := Tint(FieldGrounds[TComboBox(Control).Style = csDropDownList]);
+    GiveColor(Control, Tint(FieldGrounds[TComboBox(Control).Style = csDropDownList]));
   FitText(Control);
   if Control is TWinControl then DressField(TWinControl(Control), Light);
   // a label or an image has no window, and the colours of what it is painted on
-  if Light or (Control is TWinControl) then
-    with TDressHook.Create(Control) do
-    begin
-      FLight := Light;
-      if not Light then
-      begin
-        // a form's own bars, which has no neighbours, stay Windows'
-        if Control.Parent <> nil then
-        begin
-          FBars := TBarCovers.Create(TWinControl(Control));
-          FBars.Follow;
-        end;
-        SetStyle;
-      end;
-    end;
+  if (Light or (Control is TWinControl)) and not HasHook(Control, TDressHook) then
+  begin
+    Hook := TDressHook.Create(Control);
+    Hook.FLeftOut := Light;
+    Hook.Renew(False);
+  end;
   // a form in another one is hooked as it is shown itself
   if Control is TWinControl then
     for I := 0 to TWinControl(Control).ControlCount - 1 do
       if not (TWinControl(Control).Controls[I] is TCustomForm) then Dress(TWinControl(Control).Controls[I], Light);
 end;
 
-procedure TurnImages(List: TCustomImageList); forward;
+type
+  TPixelRow = array of Cardinal;
+  TImagePixels = array of TPixelRow;               // of each image of a list, row by row
+
+procedure CopyPixels(List: TCustomImageList; var Images: TImagePixels; Back: Boolean = False); forward;
+procedure TurnImages(List: TCustomImageList; out Before, After: TImagePixels); forward;
 
 type
   // A copy of its owner's images, turned round, for a tool bar on a dark window round white panes: the menus and the
@@ -4677,13 +5148,14 @@ end;
 procedure TDarkImages.Take(Sender: TObject);
 var
   List: TCustomImageList;
+  Before, After: TImagePixels;
 begin
   List := TCustomImageList(Owner);
   FTaking := True;
   Width := List.Width;
   Height := List.Height;
   Handle := ImageList_Duplicate(List.Handle);
-  TurnImages(Self);
+  TurnImages(Self, Before, After);
   FTaking := False;
   Change;
 end;
@@ -4694,13 +5166,13 @@ begin
   if not FTaking then inherited Change;
 end;
 
-// those of List, made once
+// those of List, made once; one from another theme can have been made while List's own were turned round
 function DarkImages(List: TCustomImageList): TCustomImageList;
 begin
   Result := List;
   if (List = nil) or (List is TDarkImages) then Exit;
   Result := TCustomImageList(PartOf(List, TDarkImages));
-  if Result = nil then Result := TDarkImages.Create(List);
+  if Result = nil then Result := TDarkImages.Create(List) else TDarkImages(Result).Take(List);
 end;
 
 type
@@ -4711,30 +5183,101 @@ type
   private
     FLink: TChangeLink;
     FHandle: HIMAGELIST;       // the list as it was turned last
+    FBefore, FAfter: TImagePixels;       // what that did
+    FOwn: HIMAGELIST;          // the program's images, when the VCL can make the list from turned ones; 0: it cannot
+    {$IF Declared(IsImageListDpiScaled)}
+    FEmpty: HIMAGELIST;        // SetOwnHandle's
+    procedure SetOwnHandle(List: TCustomImageList);
+    procedure NoteEmpty(Sender: TObject);
+    {$IFEND}
     procedure Changed(Sender: TObject);
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    procedure TakeBack;
   end;
 
 constructor TTurnedImages.Create(AOwner: TComponent);
 var
+  List: TCustomImageList;
   Scaled: Boolean;
 begin
   inherited Create(AOwner);
-  TurnImages(TCustomImageList(AOwner));
-  Scaled := {$IF Declared(IsImageListDpiScaled)} IsImageListDpiScaled(TCustomImageList(AOwner)) {$ELSE} False {$IFEND};
+  List := TCustomImageList(AOwner);
+  {$IF Declared(IsImageListDpiScaled)}
+  Scaled := IsImageListDpiScaled(List);
+  if not Scaled then FOwn := ImageList_Duplicate(List.Handle);
+  {$ELSE}
+  Scaled := False;
+  {$IFEND}
+  TurnImages(List, FBefore, FAfter);
   if not Scaled then Exit;
-  FHandle := TCustomImageList(AOwner).Handle;
+  FHandle := List.Handle;
   FLink := TChangeLink.Create;
   FLink.OnChange := Changed;
-  TCustomImageList(AOwner).RegisterChanges(FLink);
+  List.RegisterChanges(FLink);
 end;
 
 destructor TTurnedImages.Destroy;
 begin
   FLink.Free;
+  if FOwn <> 0 then ImageList_Destroy(FOwn);
   inherited Destroy;
+end;
+
+{$IF Declared(IsImageListDpiScaled)}
+// List has a copy of FOwn for its handle. While it has the former one no more and the new one not yet, the VCL tells
+// the tool bars of a change: they ask for its handle, and it makes an empty list, which nothing would free
+procedure TTurnedImages.SetOwnHandle(List: TCustomImageList);
+var
+  Link: TChangeLink;
+begin
+  FEmpty := 0;
+  Link := TChangeLink.Create;              // the last one to be told
+  try
+    Link.OnChange := NoteEmpty;
+    List.RegisterChanges(Link);
+    List.Handle := ImageList_Duplicate(FOwn);
+  finally
+    Link.Free;
+  end;
+  if (FEmpty <> 0) and (FEmpty <> List.Handle) then ImageList_Destroy(FEmpty);
+end;
+
+procedure TTurnedImages.NoteEmpty(Sender: TObject);
+var
+  List: TCustomImageList;
+begin
+  List := TCustomImageList(Owner);
+  if (FEmpty = 0) and List.HandleAllocated and (List.Count = 0) then FEmpty := List.Handle;
+end;
+{$IFEND}
+
+// The list has the program's images again, but for those the program has changed since
+procedure TTurnedImages.TakeBack;
+var
+  List: TCustomImageList;
+  Now: TImagePixels;
+  I: Integer;
+begin
+  List := TCustomImageList(Owner);
+  if not List.HandleAllocated then Exit;
+  {$IF Declared(IsImageListDpiScaled)}
+  if (FOwn <> 0) and IsImageListDpiScaled(List) and (List.Count = ImageList_GetImageCount(FOwn)) then
+  begin
+    // scaled since, from the turned ones: once more, from its own
+    ImageList_GetIconSize(FOwn, I, I);
+    I := MulDiv(96, List.Height, I);
+    SetOwnHandle(List);
+    ScaleImageListForDpi(List, I, 96);
+    Exit;
+  end;
+  {$IFEND}
+  CopyPixels(List, Now);
+  for I := 0 to Min(Length(Now), Length(FAfter)) - 1 do
+    if (Length(Now[I]) > 0) and (Length(Now[I]) = Length(FAfter[I])) and
+      CompareMem(@Now[I][0], @FAfter[I][0], Length(Now[I]) * SizeOf(Cardinal)) then Now[I] := FBefore[I];
+  CopyPixels(List, Now, True);
 end;
 
 procedure TTurnedImages.Changed(Sender: TObject);
@@ -4744,7 +5287,7 @@ begin
   List := TCustomImageList(Owner);
   if not List.HandleAllocated or (List.Handle = FHandle) then Exit;
   FHandle := List.Handle;
-  TurnImages(List);
+  TurnImages(List, FBefore, FAfter);
 end;
 
 // Windows asks for the sizes of Menu's items again
@@ -4754,63 +5297,280 @@ begin
   if Menu.Items.Count > 0 then TMenuItemAccess(Menu.Items[0]).MenuChanged(True);
 end;
 
-// what Owner owns, and what that owns: a frame has its controls, a control can have others in it
-procedure TFormHook.HookComponents(Owner: TComponent);
-var
-  C: TComponent;
-  I, J: Integer;
+// the window Wnd with all in it, at once
+procedure PaintAll(Wnd: HWND);
 begin
-  for I := 0 to Owner.ComponentCount - 1 do
+  RedrawWindow(Wnd, nil, 0, RDW_INVALIDATE or RDW_ERASE or RDW_FRAME or RDW_ALLCHILDREN or RDW_UPDATENOW);
+end;
+
+// Form's menu drawn here: one it was given later, or with the sizes of another theme
+procedure TakeMenu(Form: TCustomForm);
+begin
+  if Form.Menu = nil then Exit;
+  Form.Menu.OwnerDraw := True;
+  Remeasure(Form.Menu);        // OwnerDraw makes the submenus again, not the bar's own items
+end;
+
+// The width of a separator on a tool bar, or of a control between its buttons, made of the one the program gave, also
+// after a change of the DPI: the VCL would round a rounded one each time. A separator's 1 px line has a middle only in
+// an odd width; the default one is 8
+procedure FitWidth(Control: TControl);
+var
+  Look: TOwnLook;
+  Dpi, Width: Integer;
+begin
+  if (Control.Width <= 0) or
+    (Control is TToolButton) and not (TToolButton(Control).Style in [tbsSeparator, tbsDivider]) then Exit;
+  Look := LookOf(Control);
+  Dpi := LaidOutFor(Control);
+  // for the first time, or the program has given it another one since
+  if (Look.FDpi = 0) or (Abs(Control.Width - MulDiv(Look.FFitted, Dpi, Look.FFittedDpi)) > 2) then
   begin
-    C := Owner.Components[I];
-    // the hooks, too, belong to what they are on; a form has a hook of its own
-    if (C is TThemeHook) or (C is TCustomForm) then Continue;
-    HookComponents(C);
-    if C is TMenu then
+    Look.FSize := SizeOfLook(Control);
+    Look.FDpi := Dpi;
+  end;
+  Width := MulDiv(Look.FSize.X, Dpi, Look.FDpi);
+  if Control is TToolButton then
+  begin
+    Width := (Width - 1) or 1;
+    if (Painter.Separator > 0) and (TToolButton(Control).Style = tbsSeparator) and
+      (Width = (ScaledFor(Control, 8) - 1) or 1) then Width := ScaledFor(Control, Painter.Separator) or 1;
+  end;
+  Look.FFitted := Width;
+  Look.FFittedDpi := Dpi;
+  if Width <> Control.Width then Control.Width := Width;
+end;
+
+procedure FitWidths(Bar: TToolBar);
+var
+  I: Integer;
+begin
+  for I := 0 to Bar.ButtonCount - 1 do FitWidth(Bar.Buttons[I]);
+end;
+
+type
+  TPartMethod = procedure(Part: TComponent) of object;
+
+// Part and all it has go through Each, each once: what a component owns, as a frame its controls, and what is in a
+// control. A form in another one, which has a hook of its own, is none of them, nor is what this unit has added
+procedure ForParts(Part: TComponent; Each: TPartMethod);
+var
+  Parts: TList;
+  I: Integer;
+
+  procedure Add(Part: TComponent);
+  var
+    I: Integer;
+
+    procedure AddIn(Part: TComponent);
     begin
-      TMenu(C).OwnerDraw := True;
-      Remeasure(TMenu(C));     // OwnerDraw makes the submenus again, not the bar's own items
-    end
-    else
-      for J := Low(Hooks) to High(Hooks) do
-        if C is Hooks[J].Control then Hooks[J].Hook.Create(C);
-    if C is TControl then Painter.Adapt(TCustomForm(FControl), TControl(C));
-    if C is TToolBar then
-    begin
-      if Painter.OnBar(Painter.BarColor) then
-      begin
-        TToolBar(C).Images := DarkImages(TToolBar(C).Images);
-        TToolBar(C).DisabledImages := DarkImages(TToolBar(C).DisabledImages);
-      end;
-      PlaceControls(TToolBar(C));
+      if not ((Part is TCustomForm) or (Part is TThemeHook) or (Part is TOwnLook) or (Part is TDarkImages) or
+        (Part is TTurnedImages)) and (Parts.IndexOf(Part) < 0) then Add(Part);
     end;
-    if Painter.Dark and (C is TCustomImageList) and (TCustomImageList(C).Count > 0) and
-      (PartOf(C, TTurnedImages) = nil) then TTurnedImages.Create(C);
+
+  begin
+    Parts.Add(Part);
+    for I := 0 to Part.ComponentCount - 1 do AddIn(Part.Components[I]);
+    if Part is TWinControl then
+      for I := 0 to TWinControl(Part).ControlCount - 1 do AddIn(TWinControl(Part).Controls[I]);
+  end;
+
+begin
+  Parts := TList.Create;
+  try
+    Add(Part);
+    for I := 0 to Parts.Count - 1 do Each(Parts[I]);
+  finally
+    Parts.Free;
   end;
 end;
 
-procedure TFormHook.HookControls;
+// Part, for the first time or once more, in the painter's theme
+procedure TFormHook.TakePart(Part: TComponent);
+var
+  Bar: TToolBar;
+  I: Integer;
+begin
+  if Part is TControl then
+  begin
+    if not IsHooked(TControl(Part)) then
+    begin
+      LookOf(TControl(Part)).FTaken := True;
+      for I := Low(Hooks) to High(Hooks) do
+        if Part is Hooks[I].Control then Hooks[I].Hook.Create(Part);
+    end;
+    Painter.Adapt(TCustomForm(FControl), TControl(Part));
+  end;
+  if Part is TToolBar then
+  begin
+    Bar := TToolBar(Part);
+    FitWidths(Bar);
+    if Painter.OnBar(Painter.BarColor) then
+    begin
+      Bar.Images := DarkImages(Bar.Images);
+      Bar.DisabledImages := DarkImages(Bar.DisabledImages);
+    end;
+    PlaceControls(Bar);
+  end
+  else if (Part is TControl) and (TControl(Part).Parent is TToolBar) then FitWidth(TControl(Part))
+  else if Painter.Dark and (Part is TCustomImageList) and (TCustomImageList(Part).Count > 0) and
+    (PartOf(Part, TTurnedImages) = nil) then TTurnedImages.Create(Part);
+end;
+
+// the same with all Control has; a control in one that is left out of the theme is left out too
+procedure TFormHook.TakeAll(Control: TControl);
+var
+  Parent: TComponent;
+begin
+  if not FAgain then ForParts(Control, KeepSelection);
+  ForParts(Control, TakePart);
+  if Painter.OwnControls then
+  begin
+    Parent := nil;
+    if Control.Parent <> nil then Parent := PartOf(Control.Parent, TDressHook);
+    Dress(Control, (Parent <> nil) and TDressHook(Parent).FLeftOut);
+  end;
+  if FRenew then ForParts(Control, RenewPart);
+  ForParts(Control, SelectAgain);
+end;
+
+procedure TFormHook.TakeForm;
 var
   Form: TCustomForm;
-  Old: TPopupList;
 begin
   Form := TCustomForm(FControl);
-  if not (PopupList is TThemePopupList) then
-  begin
-    // the popup menus made so far move to the new list (each removal from the old one frees its window at the last)
-    Old := PopupList;
-    PopupList := TThemePopupList.Create;
-    while Old.Count > 0 do
-    begin
-      PopupList.Add(Old[0]);
-      Old.Remove(Old[0]);
-    end;
-    Old.Free;
-  end;
-  Painter.Adapt(Form, Form);
-  HookComponents(Form);
-  if Painter.OwnControls then Dress(Form, False);
+  FTaken := True;
+  TakeAll(Form);
+  if FResized or not FAgain then TakeMenu(Form);
+  FAgain := False;
+  FRenew := False;
+  FResized := False;
   ShowBar(Form);
+end;
+
+// the form is laid out for another DPI
+procedure TFormHook.FitPart(Part: TComponent);
+begin
+  if not (Part is TToolBar) then Exit;
+  FitWidths(TToolBar(Part));
+  PlaceControls(TToolBar(Part));
+end;
+
+// Before and after the theme or another DPI comes: with another style, font or size, which can be its parent's, Windows
+// selects all of a combo box's text
+procedure TFormHook.KeepSelection(Part: TComponent);
+begin
+  if (Part is TCustomComboBox) and TWinControl(Part).HandleAllocated then
+    LookOf(TControl(Part)).FSelected := TControl(Part).Perform(CB_GETEDITSEL, 0, 0);
+end;
+
+procedure TFormHook.SelectAgain(Part: TComponent);
+var
+  Selected: LRESULT;
+begin
+  if not (Part is TCustomComboBox) or not TWinControl(Part).HandleAllocated then Exit;
+  Selected := LookOf(TControl(Part)).FSelected;
+  if Selected <> CB_ERR then TControl(Part).Perform(CB_SETEDITSEL, 0, Selected);
+end;
+
+// what the hooks on Part have made by the former painter, and what its window was told
+procedure TFormHook.RenewPart(Part: TComponent);
+var
+  I: Integer;
+begin
+  if not (Part is TWinControl) then Exit;
+  for I := Part.ComponentCount - 1 downto 0 do
+    if Part.Components[I] is TThemeHook then TThemeHook(Part.Components[I]).Renew(FResized);
+  if not TWinControl(Part).HandleAllocated or (Part is TCustomForm) or (Part is TToolBar) or (Part is TStatusBar) then
+    Exit;
+  // one that has taken the former theme's colours itself: see Dress
+  if not Painter.OwnControls and IsExcluded(TControl(Part)) then TWinControl(Part).Perform(WM_SYSCOLORCHANGE, 0, 0);
+  TWinControl(Part).Perform(CM_COLORCHANGED, 0, 0);
+  // the texts' colour of a tree or a list view, the height of a check list's rows
+  if (Part is TCustomTreeView) or (Part is TCustomListView) or (Part is TCheckListBox) then
+    TWinControl(Part).Perform(CM_FONTCHANGED, 0, 0);
+end;
+
+// what the theme has given Part, before another one comes
+procedure TFormHook.GiveBack(Part: TComponent);
+var
+  Own: TComponent;
+  I: Integer;
+begin
+  if Part is TToolBar then
+    with TToolBar(Part) do
+    begin
+      // the bar makes its buttons again with each list it is given
+      if Images is TDarkImages then Images := TCustomImageList(Images.Owner);
+      if DisabledImages is TDarkImages then DisabledImages := TCustomImageList(DisabledImages.Owner);
+    end;
+  for I := 0 to Part.ComponentCount - 1 do
+    if Part.Components[I] is TThemeHook then TThemeHook(Part.Components[I]).FLeftOut := False;
+  Own := PartOf(Part, TOwnLook);
+  if Own <> nil then TOwnLook(Own).TakeBack(FResized);
+  Own := PartOf(Part, TTurnedImages);
+  if Own = nil then Exit;
+  TTurnedImages(Own).TakeBack;
+  Own.Free;
+end;
+
+// The form without the theme, until it takes the next one: at once (ChangeTheme), or as it is shown again. Resized: the
+// next one has other sizes
+procedure TFormHook.TakeBack(Resized: Boolean);
+begin
+  FResized := FResized or Resized;
+  FRenew := True;
+  if not FTaken then Exit;
+  FTaken := False;
+  FAgain := True;
+  ForParts(FControl, KeepSelection);
+  ForParts(FControl, GiveBack);
+end;
+
+destructor TFormHook.Destroy;
+begin
+  FLate.Free;
+  inherited Destroy;
+end;
+
+procedure TFormHook.Notification(AComponent: TComponent; Operation: TOperation);
+begin
+  inherited Notification(AComponent, Operation);
+  if (Operation = opRemove) and (FLate <> nil) then FLate.Remove(AComponent);
+end;
+
+// Control comes into the form, which has the theme already. It has no look of its own yet, as it gets its parent before
+// its other properties: it is taken by a message of its own, which comes before its first painting
+procedure TFormHook.AddLate(Control: TControl);
+begin
+  if Control is TCustomForm then Exit;
+  if FLate = nil then FLate := TList.Create;
+  if FLate.IndexOf(Control) >= 0 then Exit;
+  FLate.Add(Control);
+  Control.FreeNotification(Self);
+  if (FLate.Count = 1) and TWinControl(FControl).HandleAllocated then
+    PostMessage(TWinControl(FControl).Handle, LateMessage, 0, 0);
+end;
+
+// those that have the theme have only got another place; one can have left the form, or be in a form in this one
+procedure TFormHook.TakeLate;
+var
+  Control, Form: TControl;
+begin
+  while (FLate <> nil) and (FLate.Count > 0) do
+  begin
+    Control := TControl(FLate[0]);
+    FLate.Delete(0);
+    Control.RemoveFreeNotification(Self);
+    Form := Control;
+    while (Form <> nil) and not (Form is TCustomForm) do Form := Form.Parent;
+    if (Form <> FControl) or IsHooked(Control) then Continue;
+    TakeAll(Control);
+    ForParts(Control, RenewPart);      // its window can have been painted already
+    if Control.Parent is TToolBar then PlaceControls(TToolBar(Control.Parent));
+    if not (Control is TWinControl) then Control.Invalidate
+    else if TWinControl(Control).HandleAllocated then PaintAll(TWinControl(Control).Handle);
+  end;
 end;
 
 // The form shown by Message, but not to be seen before all of it is painted: a new window is white until then
@@ -4832,8 +5592,7 @@ var
 begin
   FHidden := False;
   Wnd := TCustomForm(FControl).Handle;
-  if IsWindowVisible(Wnd) then
-    RedrawWindow(Wnd, nil, 0, RDW_INVALIDATE or RDW_ERASE or RDW_FRAME or RDW_ALLCHILDREN or RDW_UPDATENOW);
+  if IsWindowVisible(Wnd) then PaintAll(Wnd);
   SetDwmValue(Wnd, DWMWA_CLOAK, 0);
   ShowCaptionBar(TCustomForm(FControl));
 end;
@@ -4864,10 +5623,24 @@ begin
   // a dialog comes up before the form's showing is over
   if (Message.Msg = WM_ENABLE) and FHidden then ShowNow;
   // before the form's own part, which calls OnShow and shows the window
-  if (Message.Msg = CM_SHOWINGCHANGED) and Form.Showing and not FShown then
+  if (Message.Msg = CM_SHOWINGCHANGED) and Form.Showing then
+    if FTaken then TakeLate else TakeForm;
+  if Message.Msg = LateMessage then
   begin
-    FShown := True;
-    HookControls;
+    if FKept then ForParts(Form, SelectAgain);
+    FKept := False;
+    if FTaken then TakeLate;
+    Exit;
+  end;
+  if (Message.Msg = CM_CONTROLLISTCHANGE) and (Message.LParam <> 0) and FTaken then AddLate(TControl(Message.WParam));
+  // the bar is drawn first for a menu the form was given later
+  if (Message.Msg = WM_NCPAINT) and FTaken and (Form.Menu <> nil) and not Form.Menu.OwnerDraw then TakeMenu(Form);
+  // the first message of a change of the DPI: the controls are told before the form and after it, which selects the
+  // texts. That is made up for once all of it is over
+  if (Message.Msg = WM_GETDPISCALEDSIZE) and FTaken and not FKept then
+  begin
+    ForParts(Form, KeepSelection);
+    FKept := PostMessage(Form.Handle, LateMessage, 0, 0);
   end;
   // a menu of the bar opens or closes: where its item is, for MenuFrame
   if ((Message.Msg = WM_INITMENUPOPUP) and (HiWord(Message.LParam) = 0)) or (Message.Msg = WM_UNINITMENUPOPUP) then
@@ -4886,16 +5659,42 @@ begin
   else if not HandleMenuMessage(Message, Form) then inherited WndProc(Message);
   // the VCL makes the bar's menu again when its items change
   if Message.Msg = CM_MENUCHANGED then ShowBar(Form);
+  // the message for it went with the former window
+  if (Message.Msg = WM_CREATE) and (FKept or (FLate <> nil) and (FLate.Count > 0)) then
+    PostMessage(Form.Handle, LateMessage, 0, 0);
   // RAD Studio's form tells its new DPI only once all on it is scaled
   if Message.Msg = WM_DPICHANGED then
   begin
     EnumChildWindows(Form.Handle, @FitCombo, 0);
+    if FTaken then ForParts(Form, FitPart);
     if Form.Menu <> nil then Remeasure(Form.Menu);
   end;
   Painter.FormMessage(Form, Message);
 end;
 
 { TThemePopupList }
+
+procedure TThemePopupList.Notify(Ptr: Pointer; Action: TListNotification);
+begin
+  inherited Notify(Ptr, Action);
+  if Action = lnAdded then TPopupMenu(Ptr).OwnerDraw := True;
+end;
+
+// the popup menus made so far move to the new list (each removal from the old one frees its window at the last)
+procedure TakePopups;
+var
+  Old: TPopupList;
+begin
+  if PopupList is TThemePopupList then Exit;
+  Old := PopupList;
+  PopupList := TThemePopupList.Create;
+  while Old.Count > 0 do
+  begin
+    PopupList.Add(Old[0]);
+    Old.Remove(Old[0]);
+  end;
+  Old.Free;
+end;
 
 procedure TThemePopupList.WndProc(var Message: TMessage);
 begin
@@ -4961,6 +5760,7 @@ const
 
   DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
   DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+  DWMWCP_DEFAULT = 0;
   DWMWCP_DONOTROUND = 1;
   DWMWCP_ROUND = 2;
   DWMWA_CAPTION_BUTTON_BOUNDS = 5;
@@ -5056,6 +5856,8 @@ var
 type
   // The place of the title row at the top of a form's client area
   TTitleRow = class(TGraphicControl)
+  private
+    FHadBars: Boolean;        // the form has scroll bars of its own, or had some
   protected
     procedure Paint; override;
   end;
@@ -5069,7 +5871,6 @@ type
   end;
 
   TTabsAccess = class(TCustomTabControl);
-  TFormAccess = class(TCustomForm);
 
   // on a form with TThemeUiCaptionButtons, which it owns in the order of their places, from the right. On Windows'
   // title bar they are in FLayer, a window over it that is only seen: the mouse goes through it to the form
@@ -5127,6 +5928,7 @@ type
     procedure PaintTitle(Form: TCustomForm; Active: Boolean);
     function HasTitleRow(Form: TCustomForm): Boolean;
     function HasCaption(Form: TCustomForm): Boolean;
+    procedure TakeTitleSizes;
     procedure TakeTitle(Form: TCustomForm);
     procedure TakeCaption(Form: TCustomForm);
     procedure CutTitle(Form: TCustomForm; var Place: TWindowPos);
@@ -5155,6 +5957,7 @@ type
     procedure Row(DC: HDC; const R: TRect; Ground: TColor; Ink: TColor = clWhite); override;
     procedure MenuBarItem(DC: HDC; const R: TRect; Open: Boolean); override;
     procedure MenuMessage(Wnd: HWND; Msg: UINT; LParam: LPARAM); override;
+    procedure TakeWindow(Form: TCustomForm); override;
     procedure MenuFrame(DC: HDC; Wnd: HWND); override;
     procedure TaskMessage(Wnd: HWND; Msg: UINT; WParam: WPARAM); override;
     procedure Arrow(DC: HDC; X, Y: Integer; Down: Boolean; Color: TColor; Dpi: Integer = 96); override;
@@ -5275,6 +6078,30 @@ begin
   Size.cx := R.Right - R.Left;
   Size.cy := R.Bottom - R.Top;
   UpdateLayeredWindow(Wnd, 0, @At, @Size, DC, @Zero, 0, @ByOpacity, 2 {ULW_ALPHA});
+end;
+
+function IsTopmost(Wnd: HWND): Boolean;
+begin
+  Result := GetWindowLong(Wnd, GWL_EXSTYLE) and WS_EX_TOPMOST <> 0;
+end;
+
+procedure Put(Wnd, After: HWND; Flags: UINT = 0);
+begin
+  SetWindowPos(Wnd, After, 0, 0, 0, 0, SWP_NOMOVE or SWP_NOSIZE or SWP_NOOWNERZORDER or SWP_NOACTIVATE or Flags);
+end;
+
+// Wnd shown right over Form, with Owned over the windows Form owns too. Not by ShowWindow: with a window a form owns
+// that brings the form too over all others, those of the program the user works in
+procedure ShowOver(Wnd, Form: HWND; Owned: Boolean);
+var
+  Over: HWND;
+begin
+  Over := GetWindow(Form, GW_HWNDPREV);
+  while (Over <> 0) and ((Over = Wnd) or Owned and (GetWindow(Over, GW_OWNER) = Form)) do
+    Over := GetWindow(Over, GW_HWNDPREV);
+  // after a topmost window it would be one itself
+  if (Over = 0) or IsTopmost(Over) and not IsTopmost(Form) then Over := HWND_TOP;
+  Put(Wnd, Over, SWP_SHOWWINDOW);
 end;
 
 // a TColor as a pixel, and back
@@ -5431,11 +6258,7 @@ begin
   for Option := Low(Option) to High(Option) do
     if Option in Settings then
       with Add(Captions[Option]) do
-      begin
         FOption := Option;
-        // System leaves the message boxes and the border as they are
-        Enabled := (Option = toTinted) or (Painter <> nil) and Painter.OwnControls;
-      end;
 end;
 
 // Theme among the Palettes; without a Pane or a Menu with those made of its Ground
@@ -5467,6 +6290,7 @@ begin
     SetLength(Palettes, I + 1);
   end;
   Palettes[I] := Theme;
+  if SameText(Theme.Name, AskedTheme) then AskedTheme := '';
 end;
 
 procedure ThemeUi_AddTheme(const Name: string; Ground, Accent, Pane, Menu: TColor);
@@ -5607,6 +6431,7 @@ begin
   PressedStrong := False;
   ButtonGap := 1;
   ComboHeight := ButtonSize;
+  Separator := SeparatorSize;
   StatusLines := False;
   FrameWidth := 2;            // the line and the corners' inner pixels
   OwnControls := True;
@@ -5727,43 +6552,32 @@ begin
 end;
 
 procedure TColorPainter.Adapt(Form: TCustomForm; Control: TControl);
-var
-  I: Integer;
 begin
   if Control is TToolBar then
-    with TToolBar(Control) do
-    begin
-      Color := BarGround;
-      if not ShowCaptions then
-      begin
-        ButtonHeight := ButtonSize;
-        ButtonWidth := ButtonSize + 2 * ButtonGap;
-      end;
-      // those of the default width, which the hook made odd
-      for I := 0 to ButtonCount - 1 do
-        if (Buttons[I].Style = tbsSeparator) and (Buttons[I].Width = 7) then Buttons[I].Width := SeparatorSize;
-    end
+  begin
+    GiveColor(Control, BarGround);
+    if not TToolBar(Control).ShowCaptions then
+      GiveSize(Control, Point(ScaledFor(Control, ButtonSize + 2 * ButtonGap), ScaledFor(Control, ButtonSize)));
+  end
   else if Control is TStatusBar then
-    with TStatusBar(Control) do
-    begin
-      Color := StatusGround;
-      Font.Color := clWhite;
-      Height := StatusHeight;
-    end
+  begin
+    GiveColor(Control, StatusGround);
+    GiveInk(Control, clWhite);
+    GiveSize(Control, Point(1, ScaledFor(Control, StatusHeight)));
+  end
   else if Control is TCustomTreeView then
-    TTreeViewAccess(Control).ShowLines := False
+    GiveStyle(Control, 0)      // without lines
   // its page is drawn so by Tabs
   else if Control is TTabSheet then
-    TControlAccess(Control).Color := clWindow
+    GiveColor(Control, clWindow)
   else if (TControlAccess(Control).Color = clBtnFace) and
     ((Control = Form) or not TControlAccess(Control).ParentColor) then
     // a panel with a frame is a pane
     if (Control is TCustomPanel) and (TPanelAccess(Control).BorderStyle = bsSingle) then
-      TPanelAccess(Control).Color := Pane
+      GiveColor(Control, Pane)
     // on white panes a field that is grey to say that it is read only stays so, as in System
     else if not (FWhite and (Control is TCustomEdit)) then
-      if IsDialog(Form) then TControlAccess(Control).Color := clWindow
-      else TControlAccess(Control).Color := Ground;
+      if IsDialog(Form) then GiveColor(Control, clWindow) else GiveColor(Control, Ground);
   if (Control = Form) and Form.HandleAllocated then
   begin
     TakeTitle(Form);
@@ -5943,10 +6757,92 @@ begin
   end;
 end;
 
+// of the frame by which a window is sized, with what Windows has round it since Vista
+function SizeFrame: Integer;
+begin
+  Result := GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+end;
+
+// Form's window with this Style, Width x Height px: its limits are as much larger or smaller
+procedure ResizeWindow(Form: TCustomForm; Style: Longint; Width, Height: Integer);
+begin
+  with TFormAccess(Form).Constraints do
+  begin
+    if MinWidth > 0 then MinWidth := MinWidth + Width - Form.Width;
+    if MinHeight > 0 then MinHeight := MinHeight + Height - Form.Height;
+  end;
+  SetWindowLong(Form.Handle, GWL_STYLE, Style);
+  SetWindowPos(Form.Handle, 0, 0, 0, Width, Height,
+    SWP_FRAMECHANGED or SWP_NOMOVE or SWP_NOZORDER or SWP_NOACTIVATE);
+end;
+
+// Form's window as Windows has it, without what a theme with colours had it look like, and as large inside as it is
+procedure TThemePainter.TakeWindow(Form: TCustomForm);
+const
+  Colors: array[0..2] of DWORD = (DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_BORDER_COLOR);
+var
+  Row: TTitleRow;
+  Caption: TDialogCaption;
+  C: TRect;
+  I: Integer;
+  Style: Longint;
+begin
+  if Form.Parent <> nil then Exit;
+  SetDwmValue(Form.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, 0);
+  for I := 0 to High(Colors) do SetDwmValue(Form.Handle, Colors[I], DWMWA_COLOR_DEFAULT);
+  Row := TitleRowOf(Form);
+  Caption := CaptionOf(Form);
+  if (Row = nil) and (Caption = nil) then Exit;
+  Windows.GetClientRect(Form.Handle, C);
+  Style := GetWindowLong(Form.Handle, GWL_STYLE) or WS_CAPTION;
+  if TFormAccess(Form).BorderStyle = bsSizeable then Style := Style or WS_THICKFRAME;
+  if Caption <> nil then
+  begin
+    Caption.Free;
+    SetDwmValue(Form.Handle, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT);
+    if Assigned(FrameForDpi) then
+      FrameForDpi(C, Style, False, GetWindowLong(Form.Handle, GWL_EXSTYLE), ThemeUi_DpiOf(Form.Handle))
+    else
+      AdjustWindowRectEx(C, Style, False, GetWindowLong(Form.Handle, GWL_EXSTYLE));
+    ResizeWindow(Form, Style, C.Right - C.Left, C.Bottom - C.Top);
+    Exit;
+  end;
+  Row.Free;
+  SetWindowLong(Form.Handle, GWL_STYLE, Style);
+  if IsZoomed(Form.Handle) then
+  begin
+    // as Windows places a maximized window: its frame is off the screen
+    C := Screen.MonitorFromWindow(Form.Handle).WorkareaRect;
+    InflateRect(C, SizeFrame, SizeFrame);
+    SetWindowPos(Form.Handle, 0, C.Left, C.Top, C.Right - C.Left, C.Bottom - C.Top,
+      SWP_FRAMECHANGED or SWP_NOZORDER or SWP_NOACTIVATE);
+  end
+  else
+    NewBorder(Form);
+end;
+
+// its title bar in the theme's colours, and the line round it
+procedure TColorPainter.TakeWindow(Form: TCustomForm);
+begin
+  SetDwmValue(Form.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, Ord(IsDark(Ground)));
+  PaintTitle(Form, GetActiveWindow = Form.Handle);
+end;
+
 // Form's window without the frame that Windows draws for these styles
 procedure CutStyles(Form: TCustomForm; Styles: Longint);
 begin
   SetWindowLong(Form.Handle, GWL_STYLE, GetWindowLong(Form.Handle, GWL_STYLE) and not Styles);
+end;
+
+// the title row's places, once a form has one
+procedure TColorPainter.TakeTitleSizes;
+begin
+  if BarLead > 0 then Exit;
+  BarLead := TitleLead;
+  BarRise := TitleRise;
+  BarSink := TitleSink;
+  BarDrop := TitleSink + BarGap;
+  BarGap := 0;
 end;
 
 // A dialog's caption in the place of Windows' title bar and frame, in Windows 11 only: it alone gives a window without
@@ -5955,7 +6851,7 @@ end;
 procedure TColorPainter.TakeCaption(Form: TCustomForm);
 var
   C: TRect;
-  Width, Height, I, Left: Integer;
+  I, Left: Integer;
   Caption: TDialogCaption;
 begin
   if not (TFormAccess(Form).BorderStyle in [bsDialog, bsSizeable]) or
@@ -5968,16 +6864,8 @@ begin
   Caption := TDialogCaption.Create(Form);
   Caption.FLeft := Max(Left, CaptionLeft) + 1;
   Caption.FRoom := Max(CaptionLeft - Left, 0);
-  Width := C.Right + 2 * (Caption.FRoom + 1);
-  Height := C.Bottom + CaptionHeight + 1;
-  with TFormAccess(Form).Constraints do
-  begin
-    if MinWidth > 0 then MinWidth := MinWidth + Width - Form.Width;
-    if MinHeight > 0 then MinHeight := MinHeight + Height - Form.Height;
-  end;
-  CutStyles(Form, WS_CAPTION or WS_THICKFRAME);
-  SetWindowPos(Form.Handle, 0, 0, 0, Width, Height,
-    SWP_FRAMECHANGED or SWP_NOMOVE or SWP_NOZORDER or SWP_NOACTIVATE);
+  ResizeWindow(Form, GetWindowLong(Form.Handle, GWL_STYLE) and not (WS_CAPTION or WS_THICKFRAME),
+    C.Right + 2 * (Caption.FRoom + 1), C.Bottom + CaptionHeight + 1);
 end;
 
 // The form's title bar gives its place to a TTitleRow, in Windows 11 only (an older one refuses the title's colour).
@@ -5993,11 +6881,7 @@ begin
   end;
   if (Form.Menu = nil) or (TFormAccess(Form).BorderStyle <> bsSizeable) then Exit;
   if not SetDwmValue(Form.Handle, DWMWA_CAPTION_COLOR, ColorToRGB(TFormAccess(Form).Color)) then Exit;
-  BarLead := TitleLead;
-  BarRise := TitleRise;
-  BarSink := TitleSink;
-  BarDrop := TitleSink + BarGap;
-  BarGap := 0;
+  TakeTitleSizes;
   with TTitleRow.Create(Form) do
   begin
     Top := -1;                // over the tool bar
@@ -6005,6 +6889,11 @@ begin
     Align := alTop;
     Parent := Form;
   end;
+  // with this CutTitle makes the room for it, else as the form is shown
+  if not IsWindowVisible(Form.Handle) then Exit;
+  TakeMenu(Form);
+  SetWindowPos(Form.Handle, 0, 0, 0, 0, 0,
+    SWP_SHOWWINDOW or SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE);
 end;
 
 // Form, which has a title row, or a caption and a window made anew, is about to be shown at Place. The title row's not
@@ -6326,6 +7215,19 @@ end;
 function TColorPainter.TakeMessage(Form: TCustomForm; var Message: TMessage): Boolean;
 var
   W, Row, Items: TRect;
+
+  // Form, with a title row, has scroll bars of its own, or had one since it has the row
+  function HadBars: Boolean;
+  var
+    Title: TTitleRow;
+  begin
+    Title := TitleRowOf(Form);
+    Result := Title <> nil;
+    if not Result then Exit;
+    if not StylesAre(Form, 0, WS_HSCROLL or WS_VSCROLL) then Title.FHadBars := True;
+    Result := Title.FHadBars;
+  end;
+
 begin
   Result := False;
   case Message.Msg of
@@ -6358,12 +7260,20 @@ begin
     WM_NCCALCSIZE:
       begin
         FTop := PRect(Message.LParam)^.Top;
+        HadBars;
         Exit;
       end;
     // Windows would draw the menu bar and a frame of its own over the client area: the frame that is seen is not drawn
     // by the window, and the row is part of the client area
     WM_NCPAINT:
       begin
+        if HadBars then
+        begin
+          // The form's own scroll bars are Windows'. Without this message, or with a region of ours, Windows would take
+          // the frame round the window for ours from then on, and draw the one of old; once a bar has gone too
+          DefWindowProc(Form.Handle, WM_NCPAINT, Message.WParam, Message.LParam);
+          PaintTitleMouse(Form);       // at once, over the menu bar it has drawn
+        end;
         ShowTitle(Form);
         Message.Result := 0;
         Result := True;
@@ -6458,8 +7368,7 @@ begin
           Taskbar.cbSize := SizeOf(Taskbar);
           if SHAppBarMessage(ABM_GETSTATE, Taskbar) and ABS_AUTOHIDE <> 0 then Dec(R.Bottom);
           if HasCaption(Form) then Frame := 0
-          else Frame := GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(92 {SM_CXPADDEDBORDER}) -
-            GetSystemMetrics(SM_CXBORDER);
+          else Frame := SizeFrame - GetSystemMetrics(SM_CXBORDER);
           x := R.Left - Frame;
           y := R.Top;
           cx := R.Right - R.Left + 2 * Frame;
@@ -6475,12 +7384,7 @@ var
   DC: HDC;
 begin
   case Message.Msg of
-    WM_CREATE:
-      begin
-        // not at each activation: Windows answers it with WM_NCACTIVATE
-        if IsDark(Ground) then SetDwmValue(Form.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-        PaintTitle(Form, False);
-      end;
+    WM_CREATE: TakeWindow(Form);         // not at each activation: Windows answers it with WM_NCACTIVATE
     WM_NCACTIVATE: PaintTitle(Form, Message.WParam <> 0);
     WM_ENTERSIZEMOVE, WM_NCLBUTTONDOWN:
       if CaptionOf(Form) <> nil then CutStyles(Form, WS_THICKFRAME);
@@ -6638,7 +7542,7 @@ begin
   case Msg of
     WM_CREATE:
       begin
-        SetClassLong(Wnd, GCL_STYLE, GetClassLong(Wnd, GCL_STYLE) and not $00020000 {CS_DROPSHADOW});
+        SetClassLong(Wnd, GCL_STYLE, GetClassLong(Wnd, GCL_STYLE) and not CS_DROPSHADOW);
         SetDwmValue(Wnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
       end;
     WM_WINDOWPOSCHANGED, WM_DESTROY:
@@ -7208,12 +8112,7 @@ begin
     SetWindowLongPtr(FLayer, GWL_WNDPROC, LONG_PTR(@LayerWndProc));
   end;
   FreeWithBitmap(DC);
-  if not IsSeen then ShowWindow(FLayer, SW_SHOWNOACTIVATE);
-end;
-
-function IsTopmost(Wnd: HWND): Boolean;
-begin
-  Result := GetWindowLong(Wnd, GWL_EXSTYLE) and WS_EX_TOPMOST <> 0;
+  if not IsSeen then ShowOver(FLayer, Form.Handle, False);
 end;
 
 // the window lies over the form and is a topmost one just when the form is
@@ -7235,12 +8134,6 @@ end;
 // A form that is made a topmost one comes to lie over the window at times. At others Windows changes the window alone,
 // as with any window a form owns, and leaves the form as it was without telling it: that is made up for here
 procedure TCaptionBar.PutOver;
-
-  procedure Put(Wnd, After: HWND);
-  begin
-    SetWindowPos(Wnd, After, 0, 0, 0, 0, SWP_NOMOVE or SWP_NOSIZE or SWP_NOOWNERZORDER or SWP_NOACTIVATE);
-  end;
-
 begin
   if IsTopmost(FLayer) and not IsTopmost(Form.Handle) then Put(Form.Handle, HWND_TOPMOST)
   else if IsTopmost(Form.Handle) and not IsTopmost(FLayer) then Put(FLayer, HWND_TOPMOST);
@@ -7858,6 +8751,16 @@ end;
 // own calls come here too, and those of a task dialog, whose panels and push buttons are the painter's
 function DrawPart(Data: HTHEME; DC: HDC; Part, State: Integer; const R: TRect; Clip: PRect): HRESULT; stdcall;
 
+  // the part is a push button, or (Kind) a flat one of a tool bar. That OwnButton has one is known without Data: the
+  // VCL can have opened that before there was a theme
+  function IsButton(Kind: TPartClass): Boolean;
+  begin
+    Result := Part = BP_PUSHBUTTON;      // TP_BUTTON too
+    if not Result then Exit;
+    if OwnButton = nil then Result := IsData(Data, Kind) and InTask
+    else Result := (Kind = pcToolBar) = ((OwnButton is TSpeedButton) and TSpeedButton(OwnButton).Flat);
+  end;
+
   // False: the part is Windows' own
   function DrawOwn: Boolean;
   const
@@ -7873,14 +8776,14 @@ function DrawPart(Data: HTHEME; DC: HDC; Part, State: Integer; const R: TRect; C
     Down := (OwnButton is TSpeedButton) and TSpeedButton(OwnButton).Down;
     if IsData(Data, pcButton) and (Part in [BP_CHECKBOX, BP_RADIOBUTTON]) then
       Painter.Mark(DC, R, Part = BP_RADIOBUTTON, State)
-    else if IsData(Data, pcButton) and (Part = BP_PUSHBUTTON) and (InTask or (OwnButton <> nil)) then
+    else if IsButton(pcButton) then
     begin
       PartButtonColors(State, Outside, Inside, Edge, Ink);
       // one that stays down is as a checked button of a tool bar
       if Down then Painter.Box(DC, R, True, Outside, not OwnButton.Enabled)
       else RoundBox(DC, R, Inside, Edge, Outside);
     end
-    else if IsData(Data, pcToolBar) and (OwnButton is TSpeedButton) then
+    else if (OwnButton <> nil) and IsButton(pcToolBar) then
     begin
       // one with Flat has a box only down, pressed or under the mouse (TS_NORMAL, TS_DISABLED)
       if Down or not (State in [1, 4]) then
@@ -7966,17 +8869,59 @@ begin
   else Result := WindowsPartColor(Data, Part, State, Prop, Color);
 end;
 
-// The images of List turned round, in the list's own bitmap; one with a light outline is for a dark ground and stays
-procedure TurnImages(List: TCustomImageList);
-const
-  Light = 0.65;                // the lightness of an outline from which on an image stays
+// The pixels of List's images taken into Images, or (Back) put from there into the list's own bitmap, but for images of
+// another size
+procedure CopyPixels(List: TCustomImageList; var Images: TImagePixels; Back: Boolean);
 var
   Info: TImageInfo;
   Bmp: Windows.TBitmap;
   Head: TBitmapInfo;
-  Bits, Image: array of Cardinal;
+  Bits: array of Cardinal;
+  Place: TRect;
   DC: HDC;
-  I, X, Y, W: Integer;
+  I, Y, W, Size: Integer;
+begin
+  if not Back then Images := nil;
+  if not ImageList_GetImageInfo(List.Handle, 0, Info) or
+    (GetObject(Info.hbmImage, SizeOf(Bmp), @Bmp) = 0) then Exit;
+  FillChar(Head, SizeOf(Head), 0);
+  Head.bmiHeader.biSize := SizeOf(Head.bmiHeader);
+  Head.bmiHeader.biWidth := Bmp.bmWidth;
+  Head.bmiHeader.biHeight := -Abs(Bmp.bmHeight);   // from the top, as the images' places are
+  Head.bmiHeader.biPlanes := 1;
+  Head.bmiHeader.biBitCount := 32;
+  SetLength(Bits, Bmp.bmWidth * Abs(Bmp.bmHeight));
+  DC := GetDC(0);
+  if GetDIBits(DC, Info.hbmImage, 0, Abs(Bmp.bmHeight), @Bits[0], Head, DIB_RGB_COLORS) <> 0 then
+  begin
+    if not Back then SetLength(Images, List.Count);
+    for I := 0 to Min(List.Count, Length(Images)) - 1 do
+    begin
+      if not ImageList_GetImageInfo(List.Handle, I, Info) then Continue;
+      Place := Info.rcImage;
+      W := Place.Right - Place.Left;
+      Size := W * (Place.Bottom - Place.Top);
+      if not Back then SetLength(Images[I], Size)
+      else if Length(Images[I]) <> Size then Continue;
+      for Y := 0 to Place.Bottom - Place.Top - 1 do
+        if Back then
+          Move(Images[I][Y * W], Bits[(Place.Top + Y) * Bmp.bmWidth + Place.Left], W * SizeOf(Cardinal))
+        else
+          Move(Bits[(Place.Top + Y) * Bmp.bmWidth + Place.Left], Images[I][Y * W], W * SizeOf(Cardinal));
+    end;
+    if Back then SetDIBits(DC, Info.hbmImage, 0, Abs(Bmp.bmHeight), @Bits[0], Head, DIB_RGB_COLORS);
+  end;
+  ReleaseDC(0, DC);
+end;
+
+// The images of List turned round, in the list's own bitmap; one with a light outline is for a dark ground and stays.
+// Before, After: their pixels
+procedure TurnImages(List: TCustomImageList; out Before, After: TImagePixels);
+const
+  Light = 0.65;                // the lightness of an outline from which on an image stays
+var
+  Image: TPixelRow;
+  I, K, W: Integer;
   Opaque: Boolean;
 
   // Image, W px wide, has a light outline, by the outermost pixels of its rows and columns: a dark ground's image can
@@ -8024,36 +8969,19 @@ var
   end;
 
 begin
-  if not ImageList_GetImageInfo(List.Handle, 0, Info) or
-    (GetObject(Info.hbmImage, SizeOf(Bmp), @Bmp) = 0) then Exit;
-  FillChar(Head, SizeOf(Head), 0);
-  Head.bmiHeader.biSize := SizeOf(Head.bmiHeader);
-  Head.bmiHeader.biWidth := Bmp.bmWidth;
-  Head.bmiHeader.biHeight := -Abs(Bmp.bmHeight);   // from the top, as the images' places are
-  Head.bmiHeader.biPlanes := 1;
-  Head.bmiHeader.biBitCount := 32;
-  SetLength(Bits, Bmp.bmWidth * Abs(Bmp.bmHeight));
-  DC := GetDC(0);
-  if GetDIBits(DC, Info.hbmImage, 0, Abs(Bmp.bmHeight), @Bits[0], Head, DIB_RGB_COLORS) <> 0 then
+  CopyPixels(List, Before);
+  SetLength(After, Length(Before));
+  W := List.Width;
+  Opaque := True;              // no opacity in them: the mask tells what is seen
+  for I := 0 to High(Before) do
+    for K := 0 to High(Before[I]) do Opaque := Opaque and (Before[I][K] shr 24 = 0);
+  for I := 0 to High(Before) do
   begin
-    Opaque := True;            // no opacity in it: the mask tells what is seen
-    for I := 0 to High(Bits) do Opaque := Opaque and (Bits[I] shr 24 = 0);
-    for I := 0 to List.Count - 1 do
-      if ImageList_GetImageInfo(List.Handle, I, Info) then
-        with Info.rcImage do
-        begin
-          W := Right - Left;
-          SetLength(Image, W * (Bottom - Top));
-          for Y := Top to Bottom - 1 do
-            for X := Left to Right - 1 do Image[(Y - Top) * W + X - Left] := Bits[Y * Bmp.bmWidth + X];
-          if not Opaque and IsLight then Continue;
-          TurnPixels(@Image[0], Length(Image), Opaque);
-          for Y := Top to Bottom - 1 do
-            for X := Left to Right - 1 do Bits[Y * Bmp.bmWidth + X] := Image[(Y - Top) * W + X - Left];
-        end;
-    SetDIBits(DC, Info.hbmImage, 0, Abs(Bmp.bmHeight), @Bits[0], Head, DIB_RGB_COLORS);
+    Image := Copy(Before[I]);
+    if (Length(Image) > 0) and (Opaque or not IsLight) then TurnPixels(@Image[0], Length(Image), Opaque);
+    After[I] := Image;
   end;
-  ReleaseDC(0, DC);
+  CopyPixels(List, After, True);
 end;
 
 { The system colours }
@@ -8127,6 +9055,16 @@ end;
 // the function's address as it needs it first: here it is told by the name, or the number, it would look for. Nil: it
 // does not call the function so
 function RedirectControls(const Name: string; Proc: Pointer): Pointer;
+
+  // Windows' own one, not that of ThemeProcAddress
+  function Find(Lib: HMODULE; Name: PAnsiChar): Pointer;
+  begin
+    {$IFNDEF UNICODE}
+    if Assigned(WindowsProcAddress) then Result := WindowsProcAddress(Lib, Name) else
+    {$ENDIF}
+    Result := GetProcAddress(Lib, Name);
+  end;
+
 type
   TDelayed = packed record     // IMAGE_DELAYLOAD_DESCRIPTOR
     Attributes, Module, Handle, Places, Names, Bound, Unload, Stamp: DWORD;
@@ -8145,7 +9083,7 @@ begin
   Result := nil;
   Base := PAnsiChar(GetModuleHandle(comctl32));
   Lib := GetModuleHandle(StyleLib);
-  Func := GetProcAddress(Lib, PAnsiChar(AnsiString(Name)));
+  Func := Find(Lib, PAnsiChar(AnsiString(Name)));
   if (Base = nil) or (Func = nil) then Exit;
   Table := TableOf(Base, 13 {DELAY_IMPORT});
   if Table = 0 then Exit;
@@ -8159,7 +9097,7 @@ begin
       while Id^ <> 0 do
       begin
         if Id^ < 0 then Wanted := PAnsiChar(Id^ and $FFFF) else Wanted := Base + Id^ + 2;
-        if (GetProcAddress(Lib, Wanted) = Func) and SetPlace(Place, Proc) then Result := Func;
+        if (Find(Lib, Wanted) = Func) and SetPlace(Place, Proc) then Result := Func;
         Inc(Place);
         Inc(Id);
       end;
@@ -8197,15 +9135,37 @@ begin
     Result := Open(Styles[SameText(Cls, 'Progress')] + '::' + Cls);
   if Result = 0 then Result := Open(Classes);
   if Result = 0 then Exit;
-  // a handle closed can come again for another class
   for I := 0 to High(PartData) do
-    if PartData[I].Data = Result then PartData[I].Data := 0;
+    if PartData[I].Data = Result then
+    begin
+      if Known and (PartData[I].Kind = Kind) then
+      begin
+        Inc(PartData[I].Count);
+        Exit;
+      end;
+      PartData[I].Data := 0;   // one closed by Windows' own code can come again for another class
+    end;
   if not Known then Exit;
   I := 0;
   while (I < Length(PartData)) and (PartData[I].Data <> 0) do Inc(I);
   if I = Length(PartData) then SetLength(PartData, I + 1);
   PartData[I].Data := Result;
   PartData[I].Kind := Kind;
+  PartData[I].Count := 1;
+end;
+
+// CloseThemeData, of the program's own code, which opens its data by OpenData
+function CloseData(Data: HTHEME): HRESULT; stdcall;
+var
+  I: Integer;
+begin
+  for I := 0 to High(PartData) do
+    if (PartData[I].Data <> 0) and (PartData[I].Data = Data) then
+    begin
+      Dec(PartData[I].Count);
+      if PartData[I].Count = 0 then PartData[I].Data := 0;
+    end;
+  Result := WindowsCloseData(Data);
 end;
 
 // the parts the VCL draws by Windows' styles
@@ -8356,6 +9316,8 @@ begin
   {$IFDEF UNICODE} StyleServices.Enabled; {$ELSE} ThemeServices.UpdateThemes; {$ENDIF}
   @WindowsThemeData := @UxTheme.OpenThemeData;
   if Assigned(WindowsThemeData) then UxTheme.OpenThemeData := ThemeData;
+  @WindowsCloseData := @UxTheme.CloseThemeData;
+  if Assigned(WindowsCloseData) then UxTheme.CloseThemeData := CloseData;
   @WindowsDrawPart := @UxTheme.DrawThemeBackground;
   if Assigned(WindowsDrawPart) then UxTheme.DrawThemeBackground := DrawPart;
   @WindowsPartColor := @UxTheme.GetThemeColor;
@@ -8538,11 +9500,15 @@ const
   Modes: array[Boolean] of Integer = (0 {Default}, 2 {ForceDark});
 var
   SetMode: function(Mode: Integer): Integer; stdcall;
+  Flush: procedure; stdcall;
 begin
   // SetPreferredAppMode, without a name, from Windows 10 1903 on (another function before that)
   if WindowsBuild < 18362 then Exit;
   @SetMode := GetProcAddress(GetModuleHandle(StyleLib), PAnsiChar(135));
   if Assigned(SetMode) then SetMode(Modes[Dark]);
+  // FlushMenuThemes: the menus already drawn in the other mode are not kept
+  @Flush := GetProcAddress(GetModuleHandle(StyleLib), PAnsiChar(136));
+  if Assigned(Flush) then Flush;
 end;
 
 procedure ThemeUi_Exclude(const Classes: array of TControlClass);
@@ -8567,30 +9533,312 @@ begin
   CreationHook := 0;
 end;
 
-function ThemeUi_UseTheme(const Name: string): Boolean;
+// the painter and the colours of the theme Name, for what is drawn from now on
+procedure TakeTheme(const Name: string);
 var
   I: Integer;
+  Titles: Boolean;
 begin
   I := PaletteOf(Name);
-  Result := (I >= 0) or SameText(Name, SystemName);
-  if not Result then Exit;
+  Titles := (Painter <> nil) and (Painter.BarLead > 0);
+  // A method of it can be at work: a button on a title bar that opened the dialog the theme was chosen in. It does
+  // nothing more once that is done (TColorPainter.TakeMessage)
   DropTheme;
+  TakePopups;
   if KnownImages = nil then KnownImages := TKnownImages.Create(nil);
+  {$IFNDEF UNICODE}
+  // in System too: the VCL looks for OpenThemeDataForDpi once, and calls what it has found in every later theme
+  if not Assigned(WindowsProcAddress) then
+    @WindowsProcAddress := Redirect(HInstance, 'GetProcAddress', @ThemeProcAddress, kernel32);
+  {$ENDIF}
   if I < 0 then Painter := TThemePainter.Create(SystemName)
   else
   begin
     BeginColors;
     BeginParts;
     BeginTasks;
-    {$IFNDEF UNICODE}
-    // after the others, which look for functions too
-    if not Assigned(WindowsProcAddress) then
-      @WindowsProcAddress := Redirect(HInstance, 'GetProcAddress', @ThemeProcAddress, kernel32);
-    {$ENDIF}
     Painter := TColorPainter.Create(Palettes[I]);
+    if Titles then TColorPainter(Painter).TakeTitleSizes;      // of the forms that have a title row already
   end;
   if Assigned(WindowsSysColor) then SetAppMode(Painter.Dark);
   CreationHook := SetWindowsHookEx(WH_CBT, @CreationProc, 0, GetCurrentThreadId);
+end;
+
+var
+  OnShared: TApplyThemeEvent;  // ThemeUi_ShareTheme's
+  FromOthers: Boolean;         // the theme ChangeTheme brings is another program's
+  InShared: Boolean;           // OnShared is at work: what it does is not told the others
+  NextTheme: string;           // the one TakeForms brings, '' when Painter is that already
+  ChangeTimer: WPARAM;         // ChangeTheme is called by this timer, 0: it is not
+
+// the control with the focus, which can be in a window of its own in it
+function FocusedControl: TWinControl;
+var
+  Wnd: HWND;
+begin
+  Wnd := GetFocus;
+  Result := FindControl(Wnd);
+  while (Result = nil) and (Wnd <> 0) do
+  begin
+    Wnd := GetAncestor(Wnd, GA_PARENT);
+    Result := FindControl(Wnd);
+  end;
+end;
+
+// Form as it is seen now, in a window over it: what goes on under that is not seen. 0: nothing of the form is. What lies
+// over the form, as the program the user works in, stays over that window: the picture has a part of it
+function CoverOf(Form: TCustomForm): HWND;
+var
+  R: TRect;
+  Seen, DC: HDC;
+  Bits: PPixels;
+  W, H, I: Integer;
+begin
+  Result := 0;
+  if (Form.Parent <> nil) or not Form.HandleAllocated or not IsWindowVisible(Form.Handle) or IsIconic(Form.Handle) then
+    Exit;
+  GetWindowRect(Form.Handle, R);
+  W := R.Right - R.Left;
+  H := R.Bottom - R.Top;
+  if (W <= 0) or (H <= 0) then Exit;
+  DC := PixelDC(W, H, Bits);
+  Seen := GetDC(0);
+  BitBlt(DC, 0, 0, W, H, Seen, R.Left, R.Top, SRCCOPY);
+  ReleaseDC(0, Seen);
+  GdiFlush;                    // the pixels are there
+  for I := 0 to W * H - 1 do Bits[I] := Bits[I] or $FF000000;
+  SetLayer(Result, 0, R, DC);
+  FreeWithBitmap(DC);
+  ShowOver(Result, Form.Handle, True);         // over the window of a title bar's buttons too
+end;
+
+// The forms that are there in the theme NextTheme. With other sizes the VCL makes a tool bar's window anew, with those
+// of the controls on it, and other windows when it is told of the colours: the one with the focus gets it again
+procedure TakeForms;
+var
+  Focused: TWinControl;
+  I: Integer;
+  Form: TCustomForm;
+  Hook: TFormHook;
+  Resized: Boolean;
+begin
+  Focused := FocusedControl;
+  if NextTheme <> '' then
+  begin
+    Resized := Painter.OwnControls <> (PaletteOf(NextTheme) >= 0);
+    for I := 0 to Screen.CustomFormCount - 1 do
+    begin
+      Hook := TFormHook(PartOf(Screen.CustomForms[I], TFormHook));
+      if Hook <> nil then Hook.TakeBack(Resized);
+    end;
+    TakeTheme(NextTheme);
+    NextTheme := '';
+  end;
+  // the VCL keeps what it has opened of Windows' styles
+  {$IFDEF UNICODE} StyleServices.ApplyThemeChange; {$ELSE} ThemeServices.ApplyThemeChange; {$ENDIF}
+  for I := 0 to Screen.CustomFormCount - 1 do
+  begin
+    Form := Screen.CustomForms[I];
+    if not Form.HandleAllocated then Continue;
+    HookOnce(Form, TFormHook);
+    Painter.TakeWindow(Form);
+    // the forms in a form are told by that
+    if Form.Parent = nil then Form.Perform(WM_SYSCOLORCHANGE, 0, 0);
+    Hook := TFormHook(PartOf(Form, TFormHook));
+    if Form.Showing and not Hook.FTaken then Hook.TakeForm;
+  end;
+  if (Focused <> nil) and (FocusedControl <> Focused) and Focused.CanFocus then Focused.SetFocus;
+  for I := 0 to Screen.CustomFormCount - 1 do
+  begin
+    Form := Screen.CustomForms[I];
+    if (Form.Parent = nil) and Form.HandleAllocated and IsWindowVisible(Form.Handle) then PaintAll(Form.Handle);
+    ShowCaptionBar(Form);
+  end;
+end;
+
+// the same, seen once it is done
+procedure ChangeTheme;
+var
+  Covers: array of HWND;
+  I: Integer;
+begin
+  SetLength(Covers, Screen.CustomFormCount);
+  for I := 0 to High(Covers) do Covers[I] := CoverOf(Screen.CustomForms[I]);
+  try
+    TakeForms;
+  finally
+    for I := 0 to High(Covers) do
+      if IsWindow(Covers[I]) then DestroyWindow(Covers[I]);
+  end;
+  if not FromOthers then Exit;
+  FromOthers := False;
+  if not Assigned(OnShared) then Exit;
+  InShared := True;
+  try
+    OnShared(Painter.Theme, OptionsInUse);
+  finally
+    InShared := False;
+  end;
+end;
+
+procedure ChangeProc(Wnd: HWND; Msg: UINT; Id: WPARAM; Time: DWORD); stdcall;
+begin
+  KillTimer(0, ChangeTimer);
+  ChangeTimer := 0;
+  try
+    ChangeTheme;
+  except
+    Application.HandleException(Application);
+  end;
+end;
+
+// the theme Name, which is there, for all forms; the result: whether one is shown, which is that of a program that runs
+function BringTheme(const Name: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to Screen.CustomFormCount - 1 do Result := Result or Screen.CustomForms[I].Showing;
+  AskedTheme := Name;
+  AskedTint := PanesTinted;
+  if Painter <> nil then NextTheme := Name else TakeTheme(Name);
+  if not Result then ChangeTheme
+  else if ChangeTimer = 0 then ChangeTimer := SetTimer(0, 0, 0, @ChangeProc);
+end;
+
+{ One theme for all programs }
+
+const
+  MessageOnly = HWND(-3);      // HWND_MESSAGE: the parent of windows that are never seen
+  SharedClass = 'ThemeUi.Shared';
+  SharedName = 'ThemeUi.Theme.1';        // of the memory; another one with another TSharedTheme
+  WM_SHAREDTHEME = WM_APP;
+
+type
+  // the theme chosen last in any of the programs; the same in those of 32 and 64 bits, with Ansi and wide texts
+  PSharedTheme = ^TSharedTheme;
+  TSharedTheme = packed record
+    Count: Integer;            // one more as the writing begins and as it ends: odd in between
+    Tinted, OwnPane, OwnMenu: Integer;
+    Ground, Accent, Pane, Menu, Selection: Integer;
+    Name: array[0..255] of WideChar;
+  end;
+
+var
+  SharedWnd: HWND;             // gets WM_SHAREDTHEME from the others; 0: this program has no theme yet
+  SharedMap: THandle;
+  Shared: PSharedTheme;
+
+// The theme another program has written. One that is being written is left: its message is still to come
+procedure TakeShared;
+var
+  Now: TSharedTheme;
+  Theme: TPalette;
+begin
+  Now := Shared^;
+  if Odd(Now.Count) or (Shared^.Count <> Now.Count) then Exit;
+  Now.Name[High(Now.Name)] := #0;
+  Theme.Name := WideCharToString(Now.Name);
+  if not SameText(Theme.Name, SystemName) then
+  begin
+    Theme.Ground := Now.Ground;
+    Theme.Accent := Now.Accent;
+    Theme.Pane := Now.Pane;
+    Theme.Menu := Now.Menu;
+    Theme.Selection := Now.Selection;
+    Theme.OwnPane := Now.OwnPane <> 0;
+    Theme.OwnMenu := Now.OwnMenu <> 0;
+    AddPalette(Theme);
+  end;
+  PanesTinted := Now.Tinted <> 0;
+  FromOthers := True;
+  BringTheme(Theme.Name);
+end;
+
+function SharedProc(Wnd: HWND; Msg: UINT; WParam: WPARAM; LParam: LPARAM): LRESULT; stdcall;
+begin
+  Result := 0;
+  if Msg <> WM_SHAREDTHEME then Result := DefWindowProc(Wnd, Msg, WParam, LParam)
+  else if ThemeShared and (Shared <> nil) then
+    try
+      TakeShared;
+    except
+      Application.HandleException(Application);
+    end;
+end;
+
+// With the first theme: a program without one takes none of the others'. One that runs as an administrator shares with
+// those that do not: all of the session may write the memory, and the message passes to its window
+procedure BeginShared;
+var
+  Anyone: TSecurityDescriptor;
+  Security: TSecurityAttributes;
+  Allow: function(Wnd: HWND; Msg: UINT; Action: DWORD; Status: Pointer): BOOL; stdcall;
+begin
+  if SharedWnd <> 0 then Exit;
+  NeedClass(SharedClass, @SharedProc);
+  SharedWnd := CreateWindowEx(0, SharedClass, nil, 0, 0, 0, 0, 0, MessageOnly, 0, HInstance, nil);
+  @Allow := GetProcAddress(GetModuleHandle(user32), 'ChangeWindowMessageFilterEx');
+  if Assigned(Allow) then Allow(SharedWnd, WM_SHAREDTHEME, 1 {MSGFLT_ALLOW}, nil);
+  InitializeSecurityDescriptor(@Anyone, SECURITY_DESCRIPTOR_REVISION);
+  SetSecurityDescriptorDacl(@Anyone, True, nil, False);
+  Security.nLength := SizeOf(Security);
+  Security.lpSecurityDescriptor := @Anyone;
+  Security.bInheritHandle := False;
+  SharedMap := CreateFileMapping(INVALID_HANDLE_VALUE, @Security, PAGE_READWRITE, 0, SizeOf(TSharedTheme), SharedName);
+  if SharedMap <> 0 then Shared := MapViewOfFile(SharedMap, FILE_MAP_WRITE or FILE_MAP_READ, 0, 0, 0);
+end;
+
+procedure EndShared;
+begin
+  if SharedWnd <> 0 then DestroyWindow(SharedWnd);
+  if Shared <> nil then UnmapViewOfFile(Shared);
+  if SharedMap <> 0 then CloseHandle(SharedMap);
+  Shared := nil;
+end;
+
+// The theme Name for the other programs. Posted: one that is busy takes it when it is done, and none is waited for
+procedure TellOthers(const Name: string; Tinted: Boolean);
+var
+  I: Integer;
+  Wnd: HWND;
+begin
+  if not ThemeShared or InShared or (Shared = nil) then Exit;
+  Shared^.Count := Shared^.Count or 1;
+  I := PaletteOf(Name);
+  if I >= 0 then
+    with Palettes[I] do
+    begin
+      Shared^.Ground := Ground;
+      Shared^.Accent := Accent;
+      Shared^.Pane := Pane;
+      Shared^.Menu := Menu;
+      Shared^.Selection := Selection;
+      Shared^.OwnPane := Ord(OwnPane);
+      Shared^.OwnMenu := Ord(OwnMenu);
+    end;
+  Shared^.Tinted := Ord(Tinted);
+  StringToWideChar(Name, Shared^.Name, Length(Shared^.Name));
+  Inc(Shared^.Count);
+  Wnd := 0;
+  repeat
+    Wnd := FindWindowEx(MessageOnly, Wnd, SharedClass, nil);
+    if (Wnd <> 0) and (Wnd <> SharedWnd) then PostMessage(Wnd, WM_SHAREDTHEME, 0, 0);
+  until Wnd = 0;
+end;
+
+procedure ThemeUi_ShareTheme(Value: Boolean; OnChange: TApplyThemeEvent);
+begin
+  ThemeShared := Value;
+  OnShared := OnChange;
+end;
+
+function ThemeUi_UseTheme(const Name: string): Boolean;
+begin
+  Result := (PaletteOf(Name) >= 0) or SameText(Name, SystemName);
+  if not Result or SameText(Name, AskedTheme) and (PanesTinted = AskedTint) then Exit;
+  BeginShared;
+  if BringTheme(Name) then TellOthers(Name, PanesTinted);
 end;
 
 resourcestring
@@ -8641,7 +9889,9 @@ begin
   if Application.MainForm <> nil then Application.MainForm.Close else Application.Terminate;
   // the main form and the program's terminate procedures can refuse the end: without one there is no WM_QUIT
   Result := Application.Terminated or PeekMessage(Msg, 0, WM_QUIT, WM_QUIT, PM_NOREMOVE);
-  if Result then NextStart := Params;
+  if not Result then Exit;
+  NextStart := Params;
+  TellOthers(Name, toTinted in Options);
 end;
 
 // once the forms are gone: what they keep at their end is there for the new start
@@ -8716,6 +9966,7 @@ procedure FreeAll;
 var
   I: Integer;
 begin
+  EndShared;
   DropTheme;                   // the VCL's units end after this one: see Take and DrawPart
   KnownImages.Free;
   for I := 0 to High(Brushes) do DeleteObject(Brushes[I].Handle);
@@ -8733,6 +9984,8 @@ initialization
   @WindowDpi := GetProcAddress(GetModuleHandle(user32), 'GetDpiForWindow');
   @MetricsForDpi := GetProcAddress(GetModuleHandle(user32), 'GetSystemMetricsForDpi');
   @MonitorDpi := GetProcAddress(LoadLibrary('shcore.dll'), 'GetDpiForMonitor');
+  @FrameForDpi := GetProcAddress(GetModuleHandle(user32), 'AdjustWindowRectExForDpi');
+  LateMessage := RegisterWindowMessage('ThemeUi.Late');
   @ScreenPoint := GetProcAddress(GetModuleHandle(user32), 'LogicalToPhysicalPointForPerMonitorDPI');
   WindowsBuild := BuildOfWindows;
 

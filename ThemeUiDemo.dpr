@@ -11,8 +11,9 @@
 program ThemeUiDemo;
 
 // The usual controls of the VCL in the themes of ThemeUi:
-//   ThemeUiDemo.exe [theme=<name>] [tint=0] [messages=0] [border=0]
-// Without a theme Dark; tint: ThemeUi_SetTint, messages: ThemeUi_SetMessageDialogs, border: ThemeUi_SetBorder.
+//   ThemeUiDemo.exe [theme=<name>] [tint=0] [messages=0] [border=0] [share=0]
+// Without a theme Dark; tint: ThemeUi_SetTint, messages: ThemeUi_SetMessageDialogs, border: ThemeUi_SetBorder,
+// share: ThemeUi_ShareTheme (share=0: the demo keeps its theme when another program changes its own).
 // The themes of the folder Themes beside it are there too.
 
 uses

@@ -125,7 +125,7 @@ object frmMain: TfrmMain
       Top = 0
       Width = 150
       Height = 21
-      Hint = 'Theme: the demo starts again with the one chosen'
+      Hint = 'Theme: of this program and of the others with ThemeUi that run'
       Style = csDropDownList
       DropDownCount = 16
       ItemHeight = 13
@@ -144,7 +144,7 @@ object frmMain: TfrmMain
       Top = 0
       Width = 99
       Height = 22
-      Hint = 'ThemeUi_SetTint: the demo starts again'
+      Hint = 'ThemeUi_SetTint'
       Caption = 'Tinted panes'
       TabOrder = 1
       OnClick = chkTintClick
@@ -1065,6 +1065,11 @@ object frmMain: TfrmMain
         Checked = True
         GroupIndex = 1
         ImageIndex = 2
+      end
+      object miNewPage: TMenuItem
+        Caption = '&New page'
+        GroupIndex = 1
+        OnClick = miNewPageClick
       end
     end
     object miHelp: TMenuItem

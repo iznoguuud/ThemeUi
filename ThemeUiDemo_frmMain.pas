@@ -139,6 +139,7 @@ type
     miLarge: TMenuItem;
     N4: TMenuItem;
     miPlaying: TMenuItem;
+    miNewPage: TMenuItem;
     miHelp: TMenuItem;
     miContents: TMenuItem;
     miAbout: TMenuItem;
@@ -161,11 +162,13 @@ type
     procedure btnFileClick(Sender: TObject);
     procedure miExitClick(Sender: TObject);
     procedure miAboutClick(Sender: TObject);
+    procedure miNewPageClick(Sender: TObject);
   private
+    FThemeButton: TThemeUiCaptionButton;
+    FShowing: Boolean;           // ShowTheme is at work: its changes are no choices
     procedure AddCaptionButtons;
-    procedure ShowTint(Value: Boolean);
-    procedure StartAgain;
-    procedure ApplyTheme(const Theme: string; Options: TThemeOptions; RequiresRestart: Boolean);
+    procedure ShowTheme(const Theme: string; Options: TThemeOptions);
+    procedure ApplyTheme(const Theme: string; Options: TThemeOptions);
   end;
 
 var
@@ -197,17 +200,17 @@ const
 var
   Node: TTreeNode;
   I, J: Integer;
+  Options: TThemeOptions;
 begin
   ThemeUi_FillMenu(pmThemes.Items, ApplyTheme);
+  ThemeUi_ShareTheme(IsOn('share'), ApplyTheme);
   AddCaptionButtons;
   ThemeUi_GetThemes(cbTheme.Items);
-  cbTheme.ItemIndex := cbTheme.Items.IndexOf(Painter.Theme);
-  ShowTint(IsOn('tint'));
-  chkMessages.Checked := IsOn('messages');
-  chkMessages.Enabled := Painter.OwnControls;   // System leaves the boxes as they are
-  chkBorder.Checked := IsOn('border');
-  chkBorder.Enabled := Painter.OwnControls;     // ... and the border
-  StatusBar1.Panels[2].Text := 'Theme: ' + Painter.Theme;
+  Options := [];
+  if IsOn('tint') then Include(Options, toTinted);
+  if IsOn('messages') then Include(Options, toMessageDialogs);
+  if IsOn('border') then Include(Options, toBorder);
+  ShowTheme(Painter.Theme, Options);
   for I := 1 to 4 do
   begin
     Node := TreeView1.Items.Add(nil, Format('Group %d', [I]));
@@ -258,54 +261,52 @@ begin
   Add('About', miAboutClick).Glyph := WideChar($E897);
   Add('Dialog', btnDialogClick).Glyph := WideChar($E713);
   Add('Message', btnMessageClick);
-  with Add(Painter.Theme, nil) do
-  begin
-    Menu := pmThemes;
-    DropArrow := True;
-    MinWidth := 7;
-  end;
+  FThemeButton := Add('', nil);
+  FThemeButton.Menu := pmThemes;
+  FThemeButton.DropArrow := True;
+  FThemeButton.MinWidth := 7;
 end;
 
-// the check box is set, not clicked
-procedure TfrmMain.ShowTint(Value: Boolean);
+// Theme and Options on the tool bar, the title bar and the status bar
+procedure TfrmMain.ShowTheme(const Theme: string; Options: TThemeOptions);
 begin
-  chkTint.OnClick := nil;
-  chkTint.Checked := Value;
-  chkTint.OnClick := chkTintClick;
+  FShowing := True;
+  // another program's theme can be none of the list
+  if cbTheme.Items.IndexOf(Theme) < 0 then cbTheme.Items.Add(Theme);
+  cbTheme.ItemIndex := cbTheme.Items.IndexOf(Theme);
+  chkTint.Checked := toTinted in Options;
+  chkMessages.Checked := toMessageDialogs in Options;
+  chkMessages.Enabled := Theme <> 'System';     // which leaves the boxes as they are
+  chkBorder.Checked := toBorder in Options;
+  chkBorder.Enabled := Theme <> 'System';       // ... and the border
+  FThemeButton.Caption := Theme;
+  StatusBar1.Panels[2].Text := 'Theme: ' + Theme;
+  FShowing := False;
 end;
 
-// the theme and the tint are chosen before the first form is made: without a new start the tool bar shows those in use
-procedure TfrmMain.StartAgain;
+// chosen on the tool bar or in the menu ThemeUi_FillMenu made, or come from another program
+procedure TfrmMain.ApplyTheme(const Theme: string; Options: TThemeOptions);
+begin
+  ShowTheme(Theme, Options);
+  ThemeUi_SetTint(toTinted in Options);
+  ThemeUi_UseTheme(Theme);
+end;
+
+procedure TfrmMain.cbThemeChange(Sender: TObject);
 var
   Options: TThemeOptions;
 begin
+  if FShowing then Exit;
   Options := [];
   if chkTint.Checked then Include(Options, toTinted);
   if chkMessages.Checked then Include(Options, toMessageDialogs);
   if chkBorder.Checked then Include(Options, toBorder);
-  if ThemeUi_SetTheme(cbTheme.Text, Options) then Exit;
-  cbTheme.ItemIndex := cbTheme.Items.IndexOf(Painter.Theme);
-  ShowTint(IsOn('tint'));
-end;
-
-procedure TfrmMain.cbThemeChange(Sender: TObject);
-begin
-  if cbTheme.Text <> Painter.Theme then StartAgain;
+  ApplyTheme(cbTheme.Text, Options);
 end;
 
 procedure TfrmMain.chkTintClick(Sender: TObject);
 begin
-  StartAgain;
-end;
-
-// chosen in the menu ThemeUi_FillMenu made: the tool bar shows the same
-procedure TfrmMain.ApplyTheme(const Theme: string; Options: TThemeOptions; RequiresRestart: Boolean);
-begin
-  cbTheme.ItemIndex := cbTheme.Items.IndexOf(Theme);
-  ShowTint(toTinted in Options);
-  chkMessages.Checked := toMessageDialogs in Options;
-  chkBorder.Checked := toBorder in Options;
-  if RequiresRestart then StartAgain;
+  cbThemeChange(Sender);
 end;
 
 procedure TfrmMain.chkMessagesClick(Sender: TObject);
@@ -331,6 +332,23 @@ end;
 procedure TfrmMain.btnFileClick(Sender: TObject);
 begin
   OpenDialog1.Execute;
+end;
+
+// what is made in the running program has the theme too
+procedure TfrmMain.miNewPageClick(Sender: TObject);
+var
+  Page: TTabSheet;
+  Controls: TfraControls;
+begin
+  Page := TTabSheet.Create(Self);
+  Page.PageControl := pgcPages;
+  Page.Caption := 'New';
+  Controls := TfraControls.Create(Page);
+  Controls.Parent := Page;
+  Controls.Left := 8;
+  Controls.Top := 8;
+  Controls.Fill(ImageList1, False);
+  pgcPages.ActivePage := Page;
 end;
 
 procedure TfrmMain.miExitClick(Sender: TObject);
