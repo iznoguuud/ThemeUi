@@ -8,6 +8,8 @@
 
 **Extremely optimized, fast and flicker free**: [how](#fast-and-flicker-free).
 
+**Sharp at every DPI**, on each monitor: [what follows it](#at-every-dpi).
+
 All of it in short: [the highlights](HIGHLIGHTS.md).
 
 ![The demo in the theme Dark](.screenshots/dark.png)
@@ -129,10 +131,22 @@ In the dark themes also:
 
 - **Drawn in one piece**: what the unit draws is made in a bitmap first and copied to the window when it is ready, so no half-drawn control is seen.
 - **Only what changes is painted**: while a window is sized, the controls of a tab page that keep their size are not painted again.
-- **Nothing is made twice**: bitmaps, brushes, fonts, rounded corners and the turned icons are kept and used again.
+- **Only what is seen is painted**: a tab control and a group box leave out what the controls on them cover, which counts most on a large monitor.
+- **Nothing is made twice**: bitmaps, brushes, fonts, rounded corners and the turned or enlarged icons are kept and used again, and a tool bar keeps its buttons when its images stay the same.
 - **No white flash**: a dark window becomes visible when all of it is painted.
 - **Another theme in one step**: the windows are seen as they were until the new theme is there.
 
+## At every DPI
+
+What the unit draws is as large as the monitor asks for, also when a window goes from one monitor to another:
+
+- **Menus, the title row and the captions of dialogs**, with their texts in the middle of the height at every size.
+- **The frame and the dotted line of the focus**, check boxes, radio buttons, and the signs of combo boxes, number and date fields, which Windows leaves at one size.
+- **Tool bars**: their buttons, their separators and a combo box on them, in *System* too.
+- **`BorderWidth`** of forms, panels and other controls. What your form file has is for 96 dpi; a value set later is for the DPI there is then.
+- **Images in RAD Studio**: those of lists, trees, tool bars and menus are enlarged, unless the list does that itself (`TVirtualImageList`, or one with `Scaled`). At such a DPI `Images` of the control is a copy, which follows your list: change that one.
+
+RAD Studio's VCL and that of [D7 Studio](https://github.com/iznoguuud/d7studio) lay the forms out for the monitor, when the program's manifest asks for it (*Per Monitor v2*). Delphi 7's own VCL leaves a form as it is: its menus and its title row follow the monitor, the rest keeps its size.
 ## Functions
 
 | Function | What it does |
@@ -248,7 +262,7 @@ end;
 | `Order` | Its place: the lowest is beside Windows' buttons. 0 at first; those with the same one are in the order they were made |
 
 - While the title bar has no room for all of them beside the caption, the left ones go away. They come back with the room.
-- They have the size the window's DPI asks for, but on a dialog's large caption, which has one size at every DPI.
+- They have the size the window's DPI asks for, on a dialog's large caption that of the dialog.
 - A popup menu has the theme when it is there before the form is shown first, as one from the form designer is.
 
 **A button that shows something else** is a class of your own with two methods: how wide it is, and what is drawn, in the colour `Ink` alone. `Changed` shows it anew. With a `Caption`, which is not shown then, its ink is that of the other buttons; without one it is grey.
@@ -314,7 +328,7 @@ end;
 
 ### A control that draws itself, at every DPI
 
-The menus and the title row have the size the window's DPI asks for. A control of your own that draws itself can go by the same two functions, with a theme or without one:
+[What the unit draws](#at-every-dpi) has the size the DPI asks for. A control of your own that draws itself can go by two of its functions, with a theme or without one:
 
 ```pascal
 Dpi := ThemeUi_DpiOf(Handle);

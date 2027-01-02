@@ -98,13 +98,14 @@ unit ThemeUi;
 // - What Windows draws itself gets its dark styles first (combo boxes, spin buttons).
 // - Panes and menus have half of the window's ground in them (PaneTint); without the tint such a theme is a
 //   light one (Painter.Dark is False) in a dark window: what lies on that has its inks by the ground it is on (ShadeOn,
-//   TextOn, GrayOn, AccentOn), a tool bar there turned images of its own (TDarkImages).
+//   TextOn, GrayOn, AccentOn), a tool bar there turned images of its own (TImagesCopy).
 // - The images of the forms' image lists have their lightness turned round, but for one with a light outline, which
 //   is for a dark ground already.
 
 interface
 
 uses
+  {$IF CompilerVersion >= 33} System.Messaging, {$IFEND}        // first: TMessage is that of Messages
   Windows, Messages, Classes, Graphics, Controls, Forms, Menus, StdCtrls, ComCtrls;
 
 type
@@ -150,7 +151,8 @@ type
     Separator: Integer;                      // the width of a tool bar's separator, when it has the default one
     PressedStrong: Boolean;                  // a button pressed, or with its menu open, has a strong box
     StatusLines: Boolean;                    // the lines along a status bar's top and between its panels
-    FrameWidth: Integer;                     // of what Frame draws; round a list its ground fills the rest of the edge
+    FrameWidth: Integer;                     // of what Frame draws, at 96 dpi (FrameOf); round a list its ground fills
+                                             // the rest of the edge
     OwnControls: Boolean;                    // a tree's selected row, tab controls, push buttons and group boxes are
                                              // drawn by Row, Tabs, Button and GroupBox, else by Windows
     constructor Create(const Theme: string);
@@ -194,6 +196,10 @@ type
     procedure ToolBar(DC: HDC; Bar: TToolBar; const R: TRect); virtual;
     // what Bar's window has beside its client area on each side; False: what its BorderWidth and its edges give
     function ToolBarRoom(Bar: TToolBar; out Room: TRect): Boolean; virtual;
+    // how much lower than Windows has them Form's menu bar items are drawn
+    function BarDown(Form: TCustomForm): Integer; virtual;
+    // the caption drawn in a dialog at the form's new DPI; Sized: Windows told a size for it
+    procedure FitCaption(Form: TCustomForm; Sized: Boolean); virtual;
     // a tab control with its tabs in one row at the top, and the ground of its pages
     procedure Tabs(DC: HDC; Control: TCustomTabControl); virtual;
     // a push button, whose window is R
@@ -365,10 +371,10 @@ const
   NoAccel = $0100;            // ODS_NOACCEL: a menu item's letter is not underlined
   ShortcutGap = 32;           // between the text and the shortcut
   SwatchSize = 14;            // of a theme's colours in a menu
-  GridHeader = 20;            // the height of a grid's first row
+  GridHeader = 20;            // the height of a grid's first row, at 96 dpi
   Radius = 4;                 // of every rounded corner
-  MarkLeft = 4;               // before a check list's check boxes: clear of the bar of the selected row
-  CheckGap = 2;               // between two of them
+  MarkLeft = 4;               // before a check list's check boxes, at 96 dpi: clear of the bar of the selected row
+  CheckGap = 2;               // between two of them, there too
   CS_DROPSHADOW = $00020000;
   SM_CXPADDEDBORDER = 92;
   WM_DPICHANGED = $02E0;
@@ -431,7 +437,9 @@ type
     FAgain: Boolean;             // the theme it takes next comes after another one
     FRenew: Boolean;             // what has a window was told the colours of a former theme, hooked by it or not
     FResized: Boolean;           // the theme it takes next has other sizes than the one it had
-    FKept: Boolean;              // KeepSelection's are to be selected again after a change of the DPI, by LateMessage
+    FNoted: Boolean;             // KeepSelection has run for a change of the DPI that is about to come ...
+    FKept: Boolean;              // ... which has come: its are to be selected once more, by a timer
+    FScaling: Boolean;           // the form handles a change of its DPI
     FLate: TList;                // controls that came after that, until TakeLate; nil: none came yet
     procedure TakeForm;
     procedure TakeAll(Control: TControl);
@@ -440,6 +448,7 @@ type
     procedure TakeBack(Resized: Boolean);
     procedure GiveBack(Part: TComponent);
     procedure FitPart(Part: TComponent);
+    procedure FitForm;
     procedure KeepSelection(Part: TComponent);
     procedure SelectAgain(Part: TComponent);
     procedure AddLate(Control: TControl);
@@ -481,6 +490,7 @@ type
   TFrameHook = class(TThemeHook)
   private
     FActive: Boolean;            // the focus is in the control
+    FRoom: Integer;              // what its window has for the frame: FrameSize as that was worked out
     procedure DrawFrame(DC: HDC; const R: TRect);
     procedure PaintFrame;
   protected
@@ -496,7 +506,6 @@ type
   private
     FStandard: Boolean;          // made owner-drawn here: its texts are drawn here too, without an OnDrawItem
     procedure DrawChecked(var Message: TMessage; Ground: TColor);
-    function CheckSize: TSize;
     procedure TakeClick(var Message: TWMMouse);
   protected
     procedure WndProc(var Message: TMessage); override;
@@ -542,11 +551,14 @@ type
 
   // a control painted here alone, in one piece
   TPaintedHook = class(TThemeHook)
+  private
+    procedure LeaveCovered(DC, Target: HDC);
   protected
     procedure SendOld(DC: HDC; Msg: Cardinal; LParam: LPARAM = 0);
     procedure PaintOld(DC: HDC; Ground: TColor; Msg: Cardinal = WM_PAINT);
     procedure Paint(DC: HDC); virtual; abstract;
     procedure Finish(const B: TBuffer); virtual;      // what is left to do with the pixels
+    function PaintsPart: Boolean; virtual;          // Paint and Finish read no pixels: what is not seen is left out
     procedure WndProc(var Message: TMessage); override;
   end;
 
@@ -558,6 +570,8 @@ type
     {$IFDEF UNICODE}
     FTold: HWND;                 // its window, once that has been told it is enabled
     {$ELSE}
+    FZoom: Integer;              // the DPI FitZoom enlarged the texts for, 0: none
+    procedure FitZoom;
     procedure PaintFainter(var Message: TMessage);
     {$ENDIF}
     function Own: Boolean;
@@ -591,6 +605,7 @@ type
   protected
     function Own: Boolean; virtual; abstract;
     function IsPlain(const R: TRect): Boolean; virtual;         // there is only its Color at R
+    function PaintsPart: Boolean; override;
     procedure WndProc(var Message: TMessage); override;
   end;
 
@@ -655,12 +670,38 @@ type
     FActive: Boolean;            // it was painted with the focus, or its list open
     function IsActive: Boolean;
     function HasEdge: Boolean;
+    procedure EnlargeSign(const B: TBuffer; const R: TRect; const Codes: array of Word; Size: Integer);
+    procedure EnlargeSigns(const B: TBuffer);
   protected
     function Empty: TColor; virtual;      // what Windows leaves of the control
     procedure Change(Row: PPixels; Count: Integer); virtual;
     procedure Paint(DC: HDC); override;
     procedure Finish(const B: TBuffer); override;
     procedure WndProc(var Message: TMessage); override;
+  end;
+
+  // the height of a combo box on a tool bar, in every theme, and the text in the middle of that
+  TToolComboHook = class(TPaintedHook)
+  private
+    FAround: Integer;            // the box's height without its field's, 0 before it has a window
+    FDepth: Integer;             // messages at work, one inside another
+    FSized: Boolean;             // one of them can have changed the box's height
+    FKeeping: Boolean;           // KeepHeight is at work
+    function DrawsRows: Boolean;
+    function FieldHeight: Integer;
+    procedure TakeAround;
+    procedure KeepHeight;
+    procedure TakeOwnHeight;
+    procedure PlaceEdit;
+    procedure Fit;
+    function DrawsField: Boolean;
+  protected
+    procedure Paint(DC: HDC); override;
+    procedure Finish(const B: TBuffer); override;
+    procedure Renew(Resized: Boolean); override;
+    procedure WndProc(var Message: TMessage); override;
+  public
+    constructor Create(AOwner: TComponent); override;
   end;
 
   TDropList = class;
@@ -671,13 +712,7 @@ type
     FPainting: Boolean;
     FField: TDrawItemStruct;     // of a field the program draws, kept until the rest is tinted (hwndItem 0: none)
     FList: TDropList;            // nil without a window
-    FAround: Integer;            // the box's height without its field's, 0 before it has a window
-    FDepth: Integer;             // messages at work, one inside another
-    FSized: Boolean;             // one of them can have changed the box's height
-    FKeeping: Boolean;           // KeepHeight is at work
     procedure TakeList;
-    procedure KeepHeight;
-    procedure TakeOwnHeight;
   protected
     procedure Paint(DC: HDC); override;
     procedure Finish(const B: TBuffer); override;
@@ -778,7 +813,6 @@ type
   protected
     function HasFrame: Boolean; override;
     function FrameSize: Integer; override;
-    procedure WndProc(var Message: TMessage); override;
   public
     constructor Create(AOwner: TComponent); override;
   end;
@@ -837,6 +871,8 @@ type
     FSize: TPoint;                       // SizeOfLook's ...
     FDpi: Integer;                       // ... with the form laid out for this DPI, 0: it has its own
     FFitted, FFittedDpi: Integer;        // the width FitWidth gave last, and for which DPI
+    FBorder, FBorderDpi: Integer;        // BorderOf's, for this DPI; 0: not asked for yet
+    FBorderGiven: Integer;               // what FitBorder made of it
     FStyle: Integer;                     // StyleOfLook's, -1: it has its own
     FSelected: LRESULT;                  // what was selected in a combo box's text: TFormHook.KeepSelection
     procedure TakeBack(Resized: Boolean);
@@ -918,6 +954,9 @@ var
   LightNow: Boolean;           // a control left out of the theme handles a message: Windows' colours
   WindowsSysColor: function(Index: Integer): DWORD; stdcall;          // GetSysColor and GetSysColorBrush, as they
   WindowsSysBrush: function(Index: Integer): HBRUSH; stdcall;         // are; nil: the program calls them itself
+  WindowsFocusRect: function(DC: HDC; const R: TRect): BOOL; stdcall;
+  Dots: HBRUSH;                // black and white squares for ThemeFocusRect (NeedDots) ...
+  DotSize: Integer;            // ... and how large each is
   PartData: array of record    // IsData's
     Data: HTHEME;              // 0: the place is free
     Kind: TPartClass;
@@ -934,6 +973,7 @@ var
   // what the parts of a task dialog need too: OpenThemeDataForDpi, DrawThemeBackgroundEx, DrawThemeText,
   // DrawThemeTextEx, GetThemeColor (nil: they are left as Windows has them)
   WindowsThemeDataForDpi: function(Wnd: HWND; Classes: LPCWSTR; Dpi: UINT): HTHEME; stdcall;
+  ControlsThemeData: function(Wnd: HWND; Classes: LPCWSTR): HTHEME; stdcall;  // OpenThemeData, as comctl32.dll calls it
   WindowsDrawPartEx: function(Data: HTHEME; DC: HDC; Part, State: Integer; const R: TRect; Options: Pointer): HRESULT;
     stdcall;
   WindowsDrawText: function(Data: HTHEME; DC: HDC; Part, State: Integer; Text: LPCWSTR; Count: Integer;
@@ -974,6 +1014,7 @@ var
   MonitorDpi: function(Monitor: THandle; Kind: Integer; out X, Y: UINT): HRESULT; stdcall;
   // of Windows 10, nil in an older one: AdjustWindowRectExForDpi
   FrameForDpi: function(var R: TRect; Style: DWORD; Menu: BOOL; ExStyle: DWORD; Dpi: UINT): BOOL; stdcall;
+  BarAtWork: TControl;         // the tool bar that handles a message, nil for none: see ControlMetric
   LateMessage: UINT;           // to a form: what waits for it, controls for TFormHook.TakeLate
   // of Windows 8.1, nil in an older one: LogicalToPhysicalPointForPerMonitorDPI
   ScreenPoint: function(Wnd: HWND; var P: TPoint): BOOL; stdcall;
@@ -1037,7 +1078,7 @@ function FocusShown(Control: TWinControl): Boolean; forward;
 function HasColor(Ground: TColor): Boolean; forward;
 function PixelDC(W, H: Integer; out Bits: PPixels): HDC; forward;
 procedure FreeWithBitmap(DC: HDC); forward;
-procedure RoundBox(DC: HDC; const R: TRect; Inside, Edge, Outside: TColor); forward;
+procedure RoundBox(DC: HDC; const R: TRect; Inside, Edge, Outside: TColor; Line: Integer = 1); forward;
 function SetDwmValue(Wnd: HWND; Attribute, Value: DWORD): Boolean; forward;
 procedure TurnPixels(Bits: PPixels; Count: Integer; Opaque: Boolean); forward;
 function Tint(Color: TColor): TColor; forward;
@@ -1047,6 +1088,11 @@ function DrawPart(Data: HTHEME; DC: HDC; Part, State: Integer; const R: TRect; C
 function PartOf(Owner: TComponent; Part: TComponentClass): TComponent; forward;
 function OwnColorOf(Control: TControl): TColor; forward;
 function TasksThemed: Boolean; forward;
+function ScaledFor(Control: TControl; Size: Integer): Integer; forward;
+function IsExcluded(Control: TControl): Boolean; forward;
+function LaidOutFor(Control: TControl): Integer; forward;
+procedure ResizeWindow(Form: TCustomForm; Style: Longint; Width, Height: Integer); forward;
+function ImagesFor(List: TCustomImageList; Turned: Boolean; Dpi: Integer): TCustomImageList; forward;
 
 procedure Fill(DC: HDC; const R: TRect; Color: TColor);
 begin
@@ -1054,11 +1100,11 @@ begin
   ExtTextOut(DC, 0, 0, ETO_OPAQUE, @R, nil, 0, nil);
 end;
 
-// R filled with Inside, with an edge of 1 px
-procedure FillBox(DC: HDC; const R: TRect; Inside, Edge: TColor);
+// R filled with Inside, with an edge of Line px
+procedure FillBox(DC: HDC; const R: TRect; Inside, Edge: TColor; Line: Integer = 1);
 begin
   Fill(DC, R, Edge);
-  Fill(DC, Rect(R.Left + 1, R.Top + 1, R.Right - 1, R.Bottom - 1), Inside);
+  Fill(DC, Rect(R.Left + Line, R.Top + Line, R.Right - Line, R.Bottom - Line), Inside);
 end;
 
 // what is drawn next is seen in R alone, or only Outside it, until RestoreDC with the result
@@ -1110,7 +1156,30 @@ begin
   TextLines(DC, S, R, Flags or DT_SINGLELINE or DT_VCENTER, Color);
 end;
 
-// Windows' dotted line of the keyboard's focus
+// One line with its capitals in the middle of R's height, as the signs beside it are. DT_VCENTER has the font's cell
+// there, whose room over the capitals is larger than that under them: the larger the font, the lower is its text. An
+// odd pixel is over the capitals, so that they end where a sign one pixel higher does
+procedure CapitalText(DC: HDC; const S: string; R: TRect; Flags: Cardinal; Color: TColor);
+var
+  TM: TTextMetric;
+  Capital: TGlyphMetrics;
+  Same: TMat2;
+begin
+  FillChar(Same, SizeOf(Same), 0);
+  Same.eM11.value := 1;
+  Same.eM22.value := 1;
+  GetTextMetrics(DC, TM);
+  // a font without outlines has no such metrics
+  if GetGlyphOutline(DC, Ord('H'), GGO_METRICS, Capital, 0, nil, Same) = GDI_ERROR then
+  begin
+    Text(DC, S, R, Flags, Color);
+    Exit;
+  end;
+  R.Top := (R.Top + R.Bottom + Integer(Capital.gmBlackBoxY) + 1) div 2 - TM.tmAscent;
+  TextLines(DC, S, R, Flags or DT_SINGLELINE, Color);
+end;
+
+// the dotted line of the keyboard's focus, by ThemeFocusRect in a theme with colours
 procedure FocusLine(DC: HDC; const R: TRect);
 begin
   SetTextColor(DC, 0);
@@ -1146,6 +1215,17 @@ var
 begin
   GetTextMetrics(DC, TM);
   Result := TM.tmHeight;
+end;
+
+// that of a text in Font
+function LineHeight(Font: TFont): Integer;
+var
+  DC: HDC;
+begin
+  DC := GetDC(0);
+  SelectObject(DC, Font.Handle);
+  Result := TextHeight(DC);
+  ReleaseDC(0, DC);
 end;
 
 // a font Height px high, kept until the program ends
@@ -1226,6 +1306,12 @@ end;
 function RowOf(const B: TBuffer; Y: Integer): PPixels;
 begin
   Result := @B.Bits[Y * B.Stride];
+end;
+
+// a TColor as a pixel, and back
+function Swapped(Color: Integer): Integer;
+begin
+  Result := RGB(GetBValue(Color), GetGValue(Color), GetRValue(Color));
 end;
 
 // what B has in R, drawn on the ground From, on Ground instead, and as far from it as Strength says, 0 to 1
@@ -1484,6 +1570,15 @@ begin
   if ebBottom in Bar.EdgeBorders then Fill(DC, Rect(R.Left, R.Bottom - 1, R.Right, R.Bottom), Color);
 end;
 
+function TThemePainter.BarDown(Form: TCustomForm): Integer;
+begin
+  Result := 0;
+end;
+
+procedure TThemePainter.FitCaption(Form: TCustomForm; Sized: Boolean);
+begin
+end;
+
 function TThemePainter.ToolBarRoom(Bar: TToolBar; out Room: TRect): Boolean;
 begin
   Result := False;
@@ -1547,13 +1642,23 @@ begin
     Result := TControlAccess(Control).Color;
 end;
 
+// how thick the line of the focus is round Control
+function FocusSize(Control: TControl): Integer;
+begin
+  Result := Max(ScaledFor(Control, 1), 1);
+end;
+
+// the painter's FrameWidth for Control: with room for that line, also while there is a thin one
+function FrameOf(Control: TControl): Integer;
+begin
+  Result := Painter.FrameWidth + FocusSize(Control) - 1;
+end;
+
 // ListLine, or the accent colour: Windows has none for the focus
 procedure TThemePainter.Frame(DC: HDC; Control: TWinControl; const R: TRect; Active: Boolean);
-var
-  Edge: TColor;
 begin
-  if Active then Edge := clHighlight else Edge := ListLine(Control);
-  FillBox(DC, R, GroundOf(Control), Edge);
+  if Active then FillBox(DC, R, GroundOf(Control), clHighlight, FocusSize(Control))
+  else FillBox(DC, R, GroundOf(Control), ListLine(Control));
 end;
 
 // a list's texts, grey while it is disabled
@@ -1783,7 +1888,6 @@ var
   CR: TRect;
   S, Key: string;
   Images: TCustomImageList;
-  List: HIMAGELIST;
   Style: UINT;
   Font: HFONT;
   Over, Under, Gutter, TextX, ArrowRoom, Inset, Size: Integer;
@@ -1809,7 +1913,7 @@ begin
     Dec(R.Bottom, ThemeUi_AtDpi(Painter.BarGap, Dpi));
     if not Disabled and (State and (ODS_SELECTED or ODS_HOTLIGHT) <> 0) then
       Painter.MenuBarItem(DC, R, State and ODS_SELECTED <> 0);
-    Text(DC, S, R, Flags or DT_CENTER, Fore);
+    CapitalText(DC, S, R, Flags or DT_CENTER, Fore);
     Exit;
   end;
   Fill(DC, R, Ground);
@@ -1844,20 +1948,20 @@ begin
   end
   else if HasImage then
   begin
-    List := Images.Handle;
     Style := ILD_TRANSPARENT;
     if Disabled then
-      if Images = KnownImages.FFor then List := KnownImages.FDisabled.Handle
+      if Images = KnownImages.FFor then Images := KnownImages.FDisabled
       else Style := Style or ILD_BLEND50;
-    ImageList_Draw(List, Item.ImageIndex, DC, R.Left + (Gutter - Images.Width) div 2,
+    Images := ImagesFor(Images, False, Dpi);
+    ImageList_Draw(Images.Handle, Item.ImageIndex, DC, R.Left + (Gutter - Images.Width) div 2,
       R.Top + (R.Bottom - R.Top - Images.Height) div 2, Style);
   end
   else if Checked then
     Glyph(DC, Checks[Item.RadioItem], ThemeUi_AtDpi(Painter.CheckHeight, Dpi), CR, Fore);
   SelectObject(DC, Font);
-  Text(DC, S, Rect(R.Left + TextX, R.Top, R.Right - ArrowRoom, R.Bottom), Flags or DT_LEFT, Fore);
+  CapitalText(DC, S, Rect(R.Left + TextX, R.Top, R.Right - ArrowRoom, R.Bottom), Flags or DT_LEFT, Fore);
   if Key <> '' then
-    Text(DC, Key, Rect(R.Left + TextX, R.Top, R.Right - ThemeUi_AtDpi(Painter.KeyRoom, Dpi), R.Bottom),
+    CapitalText(DC, Key, Rect(R.Left + TextX, R.Top, R.Right - ThemeUi_AtDpi(Painter.KeyRoom, Dpi), R.Bottom),
       DT_RIGHT or DT_NOPREFIX, KeyFore);
   // a submenu's arrow, centred in its room (Windows' own is clipped off: HandleMenuMessage)
   if Item.Count > 0 then
@@ -1949,6 +2053,7 @@ begin
               Inc(R.Left, LeadOf(Item, Dpi));
               Dec(R.Top, ThemeUi_AtDpi(Painter.BarRise, Dpi));
               Inc(R.Bottom, ThemeUi_AtDpi(Painter.BarSink, Dpi));
+              OffsetRect(R, 0, Painter.BarDown(Form));
             end;
             B := BeginBuffer(hDC, R);
             Draw(Item, Dpi, B.DC, R, itemState);
@@ -2039,28 +2144,22 @@ end;
 procedure DrawRowText(DC: HDC; List: TWinControl; const S: string; R: TRect; Color: TColor);
 begin
   SelectObject(DC, TControlAccess(List).Font.Handle);
-  Inc(R.Left, Painter.RowIndent + 2);
+  Inc(R.Left, ScaledFor(List, Painter.RowIndent) + 2);
   Text(DC, S, R, DT_NOPREFIX, Color);
 end;
 
-// of a check box in the window Wnd, as Windows draws one there
-function MarkSize(Wnd: HWND; DC: HDC; Part: Integer = BP_CHECKBOX): TSize;
-var
-  Data: HTHEME;
+// the width and the height of a check box or a radio button of Control, or in it, as Windows draws them. Not by
+// GetThemePartSize: it tells 16 px for every DPI from 120 on, whose picture Windows then stretches
+function MarkSize(Control: TControl): Integer;
 begin
-  Result.cx := 13;
-  Result.cy := 13;
-  Data := OpenThemeData(Wnd, 'Button');
-  if Data = 0 then Exit;
-  GetThemePartSize(Data, DC, Part, CBS_UNCHECKEDNORMAL, nil, TS_TRUE, Result);
-  CloseThemeData(Data);
+  Result := ScaledFor(Control, 13);
 end;
 
 // A list's CN_DRAWITEM: the theme's selected row, then the text of Items, or what the program draws (nil), which never
 // gets the row selected. Mark: the state of the check box before the text (CBS_...), 0 for none
 procedure TThemeHook.DrawListRow(var Message: TMessage; Ground: TColor; Items: TStrings; Mark: Integer);
 var
-  Size: TSize;
+  Size: Integer;
   Ink, Before: TColor;
   List: TWinControl;
   D: TDrawItemStruct;
@@ -2076,17 +2175,17 @@ begin
   if List.Enabled and (D.itemState and ODS_SELECTED <> 0) then Painter.Row(B.DC, D.rcItem, Ground, Ink);
   if Mark <> 0 then
   begin
-    Size := MarkSize(List.Handle, B.DC);
-    Painter.Mark(B.DC, Bounds(D.rcItem.Left + MarkLeft, (D.rcItem.Top + D.rcItem.Bottom - Size.cy) div 2, Size.cx,
-      Size.cy), False, Mark);
-    Inc(D.rcItem.Left, MarkLeft + Size.cx - 1);
+    Size := MarkSize(List);
+    Painter.Mark(B.DC, Bounds(D.rcItem.Left + ScaledFor(List, MarkLeft), (D.rcItem.Top + D.rcItem.Bottom - Size) div 2,
+      Size, Size), False, Mark);
+    Inc(D.rcItem.Left, ScaledFor(List, MarkLeft - 1) + Size);
     if (Mark - 1) and 3 = 3 then Ink := Painter.GrayColor;         // disabled
   end;
   try
     if Items <> nil then DrawRowText(B.DC, List, Items[D.itemID], D.rcItem, Ink)
     else
     begin
-      Inc(D.rcItem.Left, Painter.RowIndent);
+      Inc(D.rcItem.Left, ScaledFor(List, Painter.RowIndent));
       D.hDC := B.DC;
       D.itemState := D.itemState and not (ODS_SELECTED or ODS_FOCUS);
       M := Message;
@@ -2135,11 +2234,28 @@ end;
 // them Windows adds its padding to the size, and the VCL keeps what it reads back: larger at each change of the DPI.
 // Windows does it by itself too as the DPI changes: a VCL that does not follow the DPI would leave it so
 procedure TToolSizeHook.WndProc(var Message: TMessage);
+var
+  Before: TControl;
 begin
   if Message.Msg = WM_DPICHANGED_BEFOREPARENT then Exit;
   if Message.Msg = TB_SETBUTTONSIZE then
     while FControl.Perform(TB_DELETEBUTTON, 0, 0) <> 0 do ;
-  inherited WndProc(Message);
+  Before := BarAtWork;
+  BarAtWork := FControl;
+  try
+    inherited WndProc(Message);
+  finally
+    BarAtWork := Before;
+  end;
+end;
+
+// GetSystemMetricsForDpi for comctl32.dll. A tool bar makes the arrow of its drop-down buttons as wide as a menu's
+// check mark at the monitor's DPI: it gets that at the DPI its form is laid out for, which is another one where the VCL
+// leaves the form as it is
+function ControlMetric(Index: Integer; Dpi: UINT): Integer; stdcall;
+begin
+  if (Index = SM_CYMENUCHECK) and (BarAtWork <> nil) then Dpi := LaidOutFor(BarAtWork);
+  Result := MetricsForDpi(Index, Dpi);
 end;
 
 { TToolBarHook }
@@ -2307,7 +2423,8 @@ var
     Ground(R);   // over the theme's arrow
     Box(All, I = FHotArrow);
     if Disabled then Color := Painter.GrayOn(Bar.Color) else Color := Painter.ArrowColor;
-    Painter.Arrow(DC, (R.Left + R.Right) div 2 - 1, (R.Top + R.Bottom) div 2, True, Color);
+    Painter.Arrow(DC, (R.Left + R.Right) div 2 - 1, (R.Top + R.Bottom) div 2, True, Color,
+      LaidOutFor(Bar));
     RestoreDC(DC, Saved);
   end;
 
@@ -2420,6 +2537,7 @@ constructor TFrameHook.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   FActive := HoldsFocus(TWinControl(AOwner));
+  FRoom := GetSystemMetrics(SM_CXEDGE);
 end;
 
 procedure TFrameHook.Renew(Resized: Boolean);
@@ -2437,7 +2555,7 @@ end;
 // all of the edge: what the painter's line leaves of it has the control's ground
 function TFrameHook.FrameSize: Integer;
 begin
-  Result := Max(Painter.FrameWidth, GetSystemMetrics(SM_CXEDGE));
+  Result := Max(FrameOf(FControl), GetSystemMetrics(SM_CXEDGE));
 end;
 
 procedure TFrameHook.DrawFrame(DC: HDC; const R: TRect);
@@ -2471,6 +2589,12 @@ begin
   Control := TWinControl(FControl);
   if (Message.Msg = WM_NCPAINT) and HasFrame then
   begin
+    // the form's DPI or the theme is another one since: this brings the message again
+    if FRoom <> FrameSize then
+    begin
+      NewBorder(Control);
+      if FRoom = FrameSize then Exit;
+    end;
     GetWindowRect(Control.Handle, R);
     Edge := Max(FrameSize, GetSystemMetrics(SM_CXEDGE));
     InflateRect(R, -Edge, -Edge);
@@ -2485,7 +2609,16 @@ begin
     Exit;
   end;
   inherited WndProc(Message);
-  if Message.Msg = CM_FOCUSCHANGED then
+  // the first rectangle, of the one or the three given, has become the client area's: it begins at our frame, not at
+  // Windows' edge; the scroll bars follow it
+  if (Message.Msg = WM_NCCALCSIZE) and HasFrame then
+  begin
+    if GetWindowLong(Control.Handle, GWL_EXSTYLE) and WS_EX_CLIENTEDGE <> 0 then Edge := GetSystemMetrics(SM_CXEDGE)
+    else Edge := GetSystemMetrics(SM_CXBORDER);
+    FRoom := FrameSize;
+    InflateRect(PRect(Message.LParam)^, Edge - FRoom, Edge - FRoom);
+  end
+  else if Message.Msg = CM_FOCUSCHANGED then
   begin
     // it comes to every control of the form
     Before := FActive;
@@ -2542,8 +2675,6 @@ end;
 { TListBoxHook }
 
 constructor TListBoxHook.Create(AOwner: TComponent);
-var
-  DC: HDC;
 begin
   inherited Create(AOwner);
   FStandard := (AOwner is TListBox) and (TListBox(AOwner).Style = lbStandard);
@@ -2552,10 +2683,7 @@ begin
     begin
       Style := lbOwnerDrawFixed;
       // the box's edge above and below the text
-      DC := GetDC(0);
-      SelectObject(DC, Font.Handle);
-      ItemHeight := TextHeight(DC) + 2;
-      ReleaseDC(0, DC);
+      ItemHeight := LineHeight(Font) + 2;
     end;
   // a check list's rows are given their height again: see WndProc
   if (AOwner is TCheckListBox) and TCheckListBox(AOwner).HandleAllocated then
@@ -2581,30 +2709,17 @@ begin
       not List.ItemEnabled[Index]));
 end;
 
-// of a check list's boxes
-function TListBoxHook.CheckSize: TSize;
-var
-  Wnd: HWND;
-  DC: HDC;
-begin
-  Wnd := TWinControl(FControl).Handle;
-  DC := GetDC(Wnd);
-  Result := MarkSize(Wnd, DC);
-  ReleaseDC(Wnd, DC);
-end;
-
-// a click on the end of a check box, which is further right than the VCL has it: as one on the VCL's
+// a click on a check box, which goes further right than the VCL has it: as one on the beginning of the VCL's
 procedure TListBoxHook.TakeClick(var Message: TWMMouse);
 var
   List: TCheckListBox;
-  Index, X, Width: Integer;
+  Index, X: Integer;
 begin
   List := TCheckListBox(FControl);
   Index := List.ItemAtPos(Point(Message.XPos, Message.YPos), True);
   if (Index < 0) or not Painter.OwnControls or List.UseRightToLeftAlignment then Exit;
-  Width := CheckSize.cx;
-  X := Message.XPos - List.ItemRect(Index).Left;
-  if (X >= Width) and (X <= Width + MarkLeft) then Message.XPos := Message.XPos - MarkLeft;
+  X := List.ItemRect(Index).Left;
+  if (Message.XPos > X) and (Message.XPos <= X + ScaledFor(List, MarkLeft) + MarkSize(List)) then Message.XPos := X + 1;
 end;
 
 procedure TListBoxHook.WndProc(var Message: TMessage);
@@ -2617,7 +2732,7 @@ begin
   // RAD Studio's VCL gives a check list's rows the height of the text alone: the boxes would touch
   if (FControl is TCheckListBox) and (Message.Msg = LB_SETITEMHEIGHT) and Painter.OwnControls and
     (TCheckListBox(FControl).Style = lbStandard) then
-    Message.LParam := Max(Message.LParam, CheckSize.cy + CheckGap);
+    Message.LParam := Max(Message.LParam, MarkSize(FControl) + ScaledFor(FControl, CheckGap));
   if (Message.Msg <> CN_DRAWITEM) or (Integer(PDrawItemStruct(Message.LParam)^.itemID) < 0) then
     inherited WndProc(Message)
   else if FControl is TCheckListBox then DrawChecked(Message, PaneColor(List))
@@ -2669,16 +2784,16 @@ var
   DC: HDC;
   Bits: PPixels;
   Bmp: HBITMAP;
-  Size: TSize;
+  Size: Integer;
 begin
   Images := HIMAGELIST(FControl.Perform(LVM_GETIMAGELIST, LVSIL_STATE, 0));
   if (Images = 0) or not TListView(FControl).Checkboxes or not Painter.OwnControls then Exit;
   ImageList_GetIconSize(Images, W, H);
+  Size := Min(MarkSize(FControl), Min(W, H));
   for I := 0 to 1 do
   begin
     DC := PixelDC(W, H, Bits);
-    Size := MarkSize(TListView(FControl).Handle, DC);
-    Painter.Mark(DC, Bounds((W - Size.cx) div 2, (H - Size.cy) div 2, Size.cx, Size.cy), False,
+    Painter.Mark(DC, Bounds((W - Size) div 2, (H - Size) div 2, Size, Size), False,
       CBS_UNCHECKEDNORMAL + 4 * I);
     GdiFlush;
     Bmp := GetCurrentObject(DC, OBJ_BITMAP);
@@ -2872,9 +2987,10 @@ begin
         end;
         if Item.fmt and (SortUp or SortDown) <> 0 then
         begin
-          Glyph(CD^.hdc, Signs[Item.fmt and SortUp <> 0], SignSize, Rect(R.Right - SignRoom, R.Top, R.Right, R.Bottom),
-            clGrayText, False);
-          Dec(R.Right, SignRoom);
+          Last := ScaledFor(List, SignRoom);
+          Glyph(CD^.hdc, Signs[Item.fmt and SortUp <> 0], ScaledFor(List, SignSize),
+            Rect(R.Right - Last, R.Top, R.Right, R.Bottom), clGrayText, False);
+          Dec(R.Right, Last);
         end;
         if List.Enabled then Ink := clWindowText else Ink := Painter.GrayColor;
         SelectObject(CD^.hdc, List.Font.Handle);
@@ -3074,10 +3190,42 @@ begin
     {$ELSE}
     if Message.Msg = WM_PAINT then PaintFainter(Message) else FOldProc(Message);
     {$ENDIF}
+  {$IFNDEF UNICODE}
+  case Message.Msg of
+    WM_CREATE: FZoom := 0;
+    WM_SETFONT, CM_FONTCHANGED: FitZoom;
+  end;
+  {$ENDIF}
   if Message.Msg = CM_ENABLEDCHANGED then FControl.Invalidate;
 end;
 
 {$IFNDEF UNICODE}
+// Delphi 7's rich edit is told its font in points, of which it makes pixels for the system's DPI: its texts are
+// enlarged as a whole for that of the form. Not when they are as large as the font already, nor when the program has
+// enlarged them itself
+procedure TRichHook.FitZoom;
+const
+  EM_GETZOOM = WM_USER + 224;
+  EM_SETZOOM = WM_USER + 225;
+var
+  Edit: TCustomRichEdit;
+  Part, Whole, Dpi, High: Integer;
+begin
+  Edit := TCustomRichEdit(FControl);
+  if not Edit.HandleAllocated then Exit;
+  Part := 0;
+  Whole := 0;
+  Edit.Perform(EM_GETZOOM, WPARAM(@Part), LPARAM(@Whole));
+  if (Part <> Whole) and ((Part <> FZoom) or (Whole <> 96)) then Exit;
+  Dpi := LaidOutFor(Edit);
+  // in px: what it makes of its font without this
+  High := MulDiv(Edit.DefAttributes.Size, Screen.PixelsPerInch, 72);
+  if (Dpi <= 96) or (2 * 96 * Abs(TControlAccess(Edit).Font.Height) <= High * (96 + Dpi)) then Dpi := 0;
+  if Dpi = FZoom then Exit;
+  FZoom := Dpi;
+  if Dpi = 0 then Edit.Perform(EM_SETZOOM, 0, 0) else Edit.Perform(EM_SETZOOM, Dpi, 96);
+end;
+
 // Delphi 7's older rich edit paints on its window alone: what it has painted there is changed after that, and no more,
 // as the rest is fainter already
 procedure TRichHook.PaintFainter(var Message: TMessage);
@@ -3131,7 +3279,7 @@ begin
   with TGridAccess(AOwner) do
   begin
     Options := Options - [goFixedVertLine, goFixedHorzLine];
-    if FixedRows > 0 then RowHeights[0] := GridHeader;
+    if FixedRows > 0 then RowHeights[0] := ScaledFor(TControl(AOwner), GridHeader);
     SetWindowLong(Handle, GWL_STYLE, GetWindowLong(Handle, GWL_STYLE) or WS_CLIPCHILDREN);
   end;
 end;
@@ -3139,7 +3287,8 @@ end;
 procedure TGridHook.Paint(DC: HDC);
 var
   Grid: TGridAccess;
-  Col, Row: Integer;
+  Col, Row, Wide: Integer;
+  Info: TGridDrawInfo;
   Chosen: TGridRect;
 
   // the line under a cell, one in a darker shade of its ground under the header, and the one at its right; none there
@@ -3163,13 +3312,13 @@ var
       Under := Painter.LineColor(Ground);
     end;
     if Col < Grid.ColCount - 1 then
-      Fill(DC, Rect(R.Right, R.Top, R.Right + 1, R.Bottom), Painter.LineColor(Ground))
+      Fill(DC, Rect(R.Right, R.Top, R.Right + Wide, R.Bottom), Painter.LineColor(Ground))
     else
     begin
       Fill(DC, Rect(R.Right, R.Top, Grid.ClientWidth, R.Bottom), Ground);
       R.Right := Grid.ClientWidth;
     end;
-    Fill(DC, Rect(R.Left, R.Bottom, R.Right + 1, R.Bottom + 1), Under);
+    Fill(DC, Rect(R.Left, R.Bottom, R.Right + Wide, R.Bottom + Wide), Under);
   end;
 
   // a chosen cell as the others are
@@ -3191,6 +3340,8 @@ begin
   Grid := TGridAccess(FControl);
   PaintOld(DC, TControlAccess(FControl).Color);
   SelectObject(DC, Grid.Font.Handle);
+  Grid.CalcDrawInfo(Info);
+  Wide := Max(Info.Vert.EffectiveLineWidth, 1);      // GridLineWidth, which RAD Studio's VCL scales with the DPI
   Chosen := Grid.Selection;
   for Col := Grid.LeftCol to Min(Grid.LeftCol + Grid.VisibleColCount, Grid.ColCount - 1) do
   begin
@@ -3280,11 +3431,33 @@ procedure TPaintedHook.Finish(const B: TBuffer);
 begin
 end;
 
+function TPaintedHook.PaintsPart: Boolean;
+begin
+  Result := False;
+end;
+
+// What is drawn on DC leaves out the controls Target shows nothing under: they can cover nearly all of a large one.
+// Windows leaves them out of what it has painted, but for what shows through a window with a shape of its own
+procedure TPaintedHook.LeaveCovered(DC, Target: HDC);
+var
+  I: Integer;
+  R: TRect;
+begin
+  with TWinControl(FControl) do
+    for I := 0 to ControlCount - 1 do
+      if (Controls[I] is TWinControl) and Controls[I].Visible then
+      begin
+        R := Controls[I].BoundsRect;
+        if not RectVisible(Target, R) then ExcludeClipRect(DC, R.Left, R.Top, R.Right, R.Bottom);
+      end;
+end;
+
 procedure TPaintedHook.WndProc(var Message: TMessage);
 var
   Control: TWinControl;
   PS: TPaintStruct;
   DC: HDC;
+  R: TRect;
   B: TBuffer;
 begin
   Control := TWinControl(FControl);
@@ -3295,8 +3468,10 @@ begin
       begin
         DC := HDC(Message.WParam);
         if DC = 0 then DC := BeginPaint(Control.Handle, PS);
-        B := BeginBuffer(DC, Control.ClientRect);
+        if not PaintsPart or (GetClipBox(DC, R) = ERROR) then R := Control.ClientRect;
+        B := BeginBuffer(DC, R);
         try
+          if PaintsPart then LeaveCovered(B.DC, DC);
           Paint(B.DC);
           Finish(B);
         finally
@@ -3315,6 +3490,11 @@ end;
 function TGroundHook.IsPlain(const R: TRect): Boolean;
 begin
   Result := False;
+end;
+
+function TGroundHook.PaintsPart: Boolean;
+begin
+  Result := True;
 end;
 
 // the controls on it, a tab control's pages too, have it paint their ground, by the messages for it and WM_PRINTCLIENT
@@ -3441,13 +3621,11 @@ end;
 procedure TCheckHook.Paint(DC: HDC);
 const
   Hot = $0200;                 // BST_HOT
-  Gap = 4;                     // between the mark and the caption
-  Parts: array[Boolean] of Integer = (BP_CHECKBOX, BP_RADIOBUTTON);
+  Gap = 4;                     // between the mark and the caption, at 96 dpi
 var
   Control: TWinControl;
-  Size: TSize;
   R, Mark, Place: TRect;
-  Part, Look, State: Integer;
+  Look, State, Size, Room: Integer;
   Style, Flags: Cardinal;
   S: string;
 begin
@@ -3461,18 +3639,18 @@ begin
   else if State and BST_PUSHED <> 0 then Look := 3
   else if State and Hot <> 0 then Look := 2;
   Inc(Look, 4 * (State and (BST_CHECKED or BST_INDETERMINATE)));
-  Part := Parts[Control is TRadioButton];
-  Size := MarkSize(Control.Handle, DC, Part);
-  Mark := Bounds(0, (R.Bottom - Size.cy) div 2, Size.cx, Size.cy);
+  Size := MarkSize(Control);
+  Room := Size + ScaledFor(Control, Gap);
+  Mark := Bounds(0, (R.Bottom - Size) div 2, Size, Size);
   Place := R;
   if Style and BS_LEFTTEXT <> 0 then
   begin
-    OffsetRect(Mark, R.Right - Size.cx, 0);
-    Dec(Place.Right, Size.cx + Gap);
+    OffsetRect(Mark, R.Right - Size, 0);
+    Dec(Place.Right, Room);
   end
   else
-    Inc(Place.Left, Size.cx + Gap);
-  Painter.Mark(DC, Mark, Part = BP_RADIOBUTTON, Look, Painter.OnBar(TControlAccess(Control.Parent).Color));
+    Inc(Place.Left, Room);
+  Painter.Mark(DC, Mark, Control is TRadioButton, Look, Painter.OnBar(TControlAccess(Control.Parent).Color));
   S := TControlAccess(Control).Caption;
   if S = '' then Exit;
   SelectObject(DC, TControlAccess(Control).Font.Handle);
@@ -3484,7 +3662,7 @@ begin
   TextLines(DC, S, R, Flags, CaptionColor(Control, TControlAccess(Control.Parent).Color));
   if FocusShown(Control) then
   begin
-    InflateRect(R, 2, 1);
+    InflateRect(R, ScaledFor(Control, 2), ScaledFor(Control, 1));
     FocusLine(DC, R);
   end;
 end;
@@ -3640,6 +3818,93 @@ begin
     (FControl is TCustomComboBox) and (FControl.Perform(CB_GETDROPPEDSTATE, 0, 0) <> 0);
 end;
 
+// The sign Windows has drawn in the middle of R, a button, drawn as large as the form's DPI has it, in its colour and
+// on its ground: Windows has one size for all. Codes: of the icon font, side by side. GdiFlush has been called
+procedure TTintedHook.EnlargeSign(const B: TBuffer; const R: TRect; const Codes: array of Word; Size: Integer);
+var
+  Ground, Ink, Color: Integer;  // as pixels
+  Old, Place: TRect;
+  X, Y, I, Most, Far, Low, High: Integer;
+  Row: PPixels;
+begin
+  Place := R;
+  InflateRect(Place, -(R.Right - R.Left) div 6, -(R.Bottom - R.Top) div 6);
+  if not IntersectRect(Place, Place, B.R) then Exit;
+  Ground := RowOf(B, Place.Top - B.R.Top)[Place.Left - B.R.Left] and $FFFFFF;
+  Ink := Ground;
+  Most := 0;
+  Old := Rect(MaxInt, MaxInt, 0, 0);
+  for Y := Place.Top to Place.Bottom - 1 do
+  begin
+    Row := RowOf(B, Y - B.R.Top);
+    for X := Place.Left to Place.Right - 1 do
+    begin
+      Color := Row[X - B.R.Left] and $FFFFFF;
+      if Color = Ground then Continue;
+      Old := Rect(Min(Old.Left, X), Min(Old.Top, Y), Max(Old.Right, X + 1), Max(Old.Bottom, Y + 1));
+      Far := Abs(GetRValue(Color) - GetRValue(Ground)) + Abs(GetGValue(Color) - GetGValue(Ground)) +
+        Abs(GetBValue(Color) - GetBValue(Ground));
+      if Far <= Most then Continue;
+      Most := Far;
+      Ink := Color;
+    end;
+  end;
+  if Most = 0 then Exit;
+  Fill(B.DC, Old, Swapped(Ground));
+  Size := ScaledFor(FControl, Size);
+  Low := (Old.Left + Old.Right - Size * Length(Codes)) div 2;
+  High := (Old.Top + Old.Bottom - Size) div 2;
+  for I := 0 to Length(Codes) - 1 do
+    Glyph(B.DC, Codes[I], Size, Bounds(Low + I * Size, High, Size, Size), Swapped(Ink), False);
+end;
+
+procedure TTintedHook.EnlargeSigns(const B: TBuffer);
+const
+  SignDown = $E70D;
+  Calendar = $E787;
+  Carets: array[Boolean, Boolean] of Word = (($EDD9, $EDDA), ($EDDB, $EDDC));    // left, right; up, down
+type
+  TPickerInfo = record         // DATETIMEPICKERINFO
+    Size: DWORD;
+    Check: TRect;
+    CheckState: DWORD;
+    Button: TRect;
+    ButtonState: DWORD;
+    Edit, UpDown, DropDown: HWND;
+  end;
+var
+  Combo: TComboInfo;
+  Picker: TPickerInfo;
+  R: TRect;
+  Upright, Second: Boolean;
+begin
+  if LaidOutFor(FControl) <= 96 then Exit;
+  if FControl is TCustomComboBox then
+  begin
+    if ReadCombo(FControl, Combo) then EnlargeSign(B, Combo.Button, [SignDown], 8);
+  end
+  else if FControl is TDateTimePicker then
+  begin
+    FillChar(Picker, SizeOf(Picker), 0);
+    Picker.Size := SizeOf(Picker);
+    FControl.Perform($100E {DTM_GETDATETIMEPICKERINFO}, 0, LPARAM(@Picker));
+    EnlargeSign(B, Picker.Button, [Calendar], 14);
+  end
+  else if FControl is TCustomUpDown then
+  begin
+    Upright := GetWindowLong(TWinControl(FControl).Handle, GWL_STYLE) and UDS_HORZ = 0;
+    for Second := False to True do
+    begin
+      R := B.R;
+      if Upright then
+        if Second then R.Top := (R.Top + R.Bottom) div 2 else R.Bottom := (R.Top + R.Bottom) div 2
+      else
+        if Second then R.Left := (R.Left + R.Right) div 2 else R.Right := (R.Left + R.Right) div 2;
+      EnlargeSign(B, R, [Carets[Upright, Second]], 6);
+    end;
+  end;
+end;
+
 procedure TTintedHook.Finish(const B: TBuffer);
 var
   Control: TWinControl;
@@ -3647,13 +3912,14 @@ var
 begin
   GdiFlush;                    // the pixels are there
   for Y := 0 to B.R.Bottom - B.R.Top - 1 do Change(RowOf(B, Y), B.R.Right - B.R.Left);
-  if not HasEdge then Exit;
   SelectClipRgn(B.DC, 0);      // Windows leaves that of a combo box's field, when the program draws it
+  EnlargeSigns(B);
+  if not HasEdge then Exit;
   Control := TWinControl(FControl);
   FActive := IsActive;
   // the frame of an edit field, whose corners go on with what is inside
   Control.Brush.Color := GetPixel(B.DC, B.R.Right - 4, B.R.Top + 3);
-  Saved := ClipRing(B.DC, B.R, Painter.FrameWidth);
+  Saved := ClipRing(B.DC, B.R, FrameOf(Control));
   Painter.Frame(B.DC, Control, B.R, FActive);
   RestoreDC(B.DC, Saved);
   Control.Brush.Color := TControlAccess(Control).Color;
@@ -3667,14 +3933,182 @@ begin
   if Message.Msg = CM_ENABLEDCHANGED then FControl.Invalidate;
 end;
 
+// the text of Combo, one without an edit, in the middle of its field, on what the box shows beside that
+procedure DrawField(DC: HDC; Combo: TComboBox);
+var
+  Info: TComboInfo;
+  S: string;
+  Ground: TRect;
+begin
+  if not ReadCombo(Combo, Info) then Exit;
+  // now and then Windows draws a line in another shade round the field
+  Ground := Info.Item;
+  InflateRect(Ground, 1, 1);
+  Fill(DC, Ground, GetPixel(DC, Ground.Right, Info.Item.Top));
+  if Combo.ItemIndex >= 0 then S := Combo.Items[Combo.ItemIndex] else S := '';
+  SelectObject(DC, Combo.Font.Handle);
+  // as far off the frame as at 96 dpi
+  InflateRect(Info.Item, 1 - FocusSize(Combo), 1 - FocusSize(Combo));
+  with Info.Item do
+    Text(DC, S, Rect(Left + FocusSize(Combo), Top, Right, Bottom), DT_NOPREFIX, RowColor(Combo));
+  if FocusShown(Combo) then FocusLine(DC, Info.Item);
+end;
+
+{ TToolComboHook }
+
+constructor TToolComboHook.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  if not TWinControl(AOwner).HandleAllocated then Exit;
+  TakeAround;
+  if FControl.Parent is TToolBar then PlaceControls(TToolBar(FControl.Parent));
+end;
+
+procedure TToolComboHook.Renew(Resized: Boolean);
+begin
+  if Resized then Fit;
+end;
+
+procedure TToolComboHook.TakeAround;
+var
+  R: TRect;
+begin
+  GetWindowRect(TWinControl(FControl).Handle, R);
+  FAround := R.Bottom - R.Top - FControl.Perform(CB_GETITEMHEIGHT, WPARAM(-1), 0);
+  KeepHeight;
+end;
+
+// the program draws its rows, and tells their height
+function TToolComboHook.DrawsRows: Boolean;
+begin
+  Result := GetWindowLong(TWinControl(FControl).Handle, GWL_STYLE) and
+    (CBS_OWNERDRAWFIXED or CBS_OWNERDRAWVARIABLE) <> 0;
+end;
+
+// How high its field is to be, 0: as Windows has it. Windows makes the box 8 px higher than its text at every DPI:
+// beside the buttons, which follow that, it would be too low
+function TToolComboHook.FieldHeight: Integer;
+const
+  Room = 8;
+begin
+  Result := 0;
+  if IsExcluded(FControl) then Exit;
+  if Painter.ComboHeight > 0 then Result := ScaledFor(FControl, Painter.ComboHeight) - FAround
+  else if (LaidOutFor(FControl) > 96) and not DrawsRows then
+    Result := LineHeight(TControlAccess(FControl).Font) + ScaledFor(FControl, Room) - FAround;
+end;
+
+// On a tool bar the box is as high as the buttons: with each size, as when its list opens, Windows makes it as high as
+// its font needs. The bar places its controls by giving them the height of its row first, for which Windows takes the
+// height back: so not while it is being set, and in the midst of another message not after it either
+procedure TToolComboHook.KeepHeight;
+var
+  Field: Integer;
+  Bar: TToolBar;
+  Waits: Boolean;
+begin
+  if FKeeping or not (FControl.Parent is TToolBar) or (FAround <= 0) or
+    not TWinControl(FControl).HandleAllocated then Exit;
+  Field := FieldHeight;
+  if Field <= 0 then Exit;
+  if FControl.Perform(CB_GETITEMHEIGHT, WPARAM(-1), 0) <> Field then
+  begin
+    Bar := TToolBar(FControl.Parent);
+    Waits := csAlignmentNeeded in Bar.ControlState;
+    Bar.DisableAlign;
+    FKeeping := True;
+    FControl.Perform(CB_SETITEMHEIGHT, WPARAM(-1), Field);
+    FKeeping := False;
+    if (FDepth > 0) and not Waits then Bar.ControlState := Bar.ControlState - [csAlignmentNeeded];
+    Bar.EnableAlign;
+  end;
+  PlaceEdit;
+end;
+
+// the edit of a box that can be written in, as high as its text and in the middle: Windows has it fill the field, with
+// the text at the top
+procedure TToolComboHook.PlaceEdit;
+var
+  Info: TComboInfo;
+  High: Integer;
+begin
+  if (TComboBox(FControl).Style <> csDropDown) or not ReadCombo(FControl, Info) or (Info.Edit = 0) then Exit;
+  High := LineHeight(TControlAccess(FControl).Font);
+  with Info.Item do
+    if Bottom - Top > High then
+      SetWindowPos(Info.Edit, 0, Left, Top + (Bottom - Top - High) div 2, Right - Left, High,
+        SWP_NOZORDER or SWP_NOACTIVATE);
+end;
+
+// Windows' own box, but for a field that is higher than it needs: Windows has the text at its top, and nothing drawn
+// beside an edit that does not fill it
+function TToolComboHook.DrawsField: Boolean;
+begin
+  Result := (Painter.ComboHeight = 0) and (FControl.Parent is TToolBar) and
+    (TComboBox(FControl).Style in [csDropDown, csDropDownList]) and (FieldHeight > 0);
+end;
+
+procedure TToolComboHook.Paint(DC: HDC);
+begin
+  PaintOld(DC, TControlAccess(FControl).Color);
+end;
+
+procedure TToolComboHook.Finish(const B: TBuffer);
+begin
+  if TComboBox(FControl).Style = csDropDown then Exit;
+  SelectClipRgn(B.DC, 0);      // Windows leaves that of the field
+  DrawField(B.DC, TComboBox(FControl));
+end;
+
+// The height the box has without a theme: what its font needs, or for one whose rows the program draws what that says
+procedure TToolComboHook.TakeOwnHeight;
+var
+  Field: TMeasureItemStruct;
+begin
+  FControl.Perform(CM_FONTCHANGED, 0, 0);
+  if not DrawsRows then Exit;
+  FillChar(Field, SizeOf(Field), 0);
+  Field.CtlType := ODT_COMBOBOX;
+  Field.itemID := UINT(-1);
+  FControl.Perform(CN_MEASUREITEM, 0, LPARAM(@Field));
+  if Field.itemHeight > 0 then FControl.Perform(CB_SETITEMHEIGHT, WPARAM(-1), Field.itemHeight);
+end;
+
+// in another theme, or at another DPI
+procedure TToolComboHook.Fit;
+begin
+  if not (FControl.Parent is TToolBar) or not TWinControl(FControl).HandleAllocated then Exit;
+  if Painter.ComboHeight = 0 then TakeOwnHeight;
+  KeepHeight;
+  PlaceControls(TToolBar(FControl.Parent));
+end;
+
+procedure TToolComboHook.WndProc(var Message: TMessage);
+begin
+  Inc(FDepth);
+  try
+    if ((Message.Msg = WM_PAINT) or (Message.Msg = WM_ERASEBKGND)) and not DrawsField then FOldProc(Message)
+    else inherited WndProc(Message);
+  finally
+    Dec(FDepth);
+  end;
+  case Message.Msg of
+    WM_CREATE: TakeAround;
+    CN_COMMAND: KeepHeight;    // before the list gets its place under the box
+    WM_SIZE, WM_THEMECHANGED, WM_SETFONT, CM_FONTCHANGED: FSized := True;
+  end;
+  // not while Windows is at it
+  if not FSized or (FDepth > 0) then Exit;
+  FSized := False;
+  KeepHeight;
+end;
+
 { TComboHook }
 
 constructor TComboHook.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
-  if not TWinControl(AOwner).HandleAllocated then Exit;
-  TakeList;
-  if FControl.Parent is TToolBar then PlaceControls(TToolBar(FControl.Parent));
+  if TWinControl(AOwner).HandleAllocated then TakeList;
 end;
 
 // the box can have got a new window while the hook was idle
@@ -3687,24 +4121,6 @@ begin
     FList.FOff := IsIdle;
     FList.Follow(True);
   end;
-  if not Resized or not (FControl.Parent is TToolBar) then Exit;
-  if IsIdle then TakeOwnHeight else KeepHeight;
-  PlaceControls(TToolBar(FControl.Parent));
-end;
-
-// The height the box has without a theme: what its font needs, or for one whose rows the program draws what that says
-procedure TComboHook.TakeOwnHeight;
-var
-  Field: TMeasureItemStruct;
-begin
-  FControl.Perform(CM_FONTCHANGED, 0, 0);
-  if GetWindowLong(TWinControl(FControl).Handle, GWL_STYLE) and (CBS_OWNERDRAWFIXED or CBS_OWNERDRAWVARIABLE) = 0 then
-    Exit;
-  FillChar(Field, SizeOf(Field), 0);
-  Field.CtlType := ODT_COMBOBOX;
-  Field.itemID := UINT(-1);
-  FControl.Perform(CN_MEASUREITEM, 0, LPARAM(@Field));
-  if Field.itemHeight > 0 then FControl.Perform(CB_SETITEMHEIGHT, WPARAM(-1), Field.itemHeight);
 end;
 
 destructor TComboHook.Destroy;
@@ -3716,11 +4132,7 @@ end;
 procedure TComboHook.TakeList;
 var
   Info: TComboInfo;
-  R: TRect;
 begin
-  GetWindowRect(TWinControl(FControl).Handle, R);
-  FAround := R.Bottom - R.Top - FControl.Perform(CB_GETITEMHEIGHT, WPARAM(-1), 0);
-  KeepHeight;
   FreeAndNil(FList);
   if ReadCombo(FControl, Info) and (Info.List <> 0) then FList := TDropList.Create(TWinControl(FControl), Info.List);
 end;
@@ -3746,8 +4158,6 @@ end;
 procedure TComboHook.Finish(const B: TBuffer);
 var
   Combo: TComboBox;
-  Info: TComboInfo;
-  S: string;
   M: TMessage;
 begin
   inherited Finish(B);
@@ -3765,12 +4175,7 @@ begin
     {$ENDIF}
     Exit;
   end;
-  if (Combo.Style <> csDropDownList) or not ReadCombo(Combo, Info) then Exit;
-  Fill(B.DC, Info.Item, GetPixel(B.DC, Info.Item.Right + 1, Info.Item.Top));
-  if Combo.ItemIndex >= 0 then S := Combo.Items[Combo.ItemIndex] else S := '';
-  SelectObject(B.DC, Combo.Font.Handle);
-  with Info.Item do Text(B.DC, S, Rect(Left + 1, Top, Right, Bottom), DT_NOPREFIX, RowColor(Combo));
-  if FocusShown(Combo) then FocusLine(B.DC, Info.Item);
+  if Combo.Style = csDropDownList then DrawField(B.DC, Combo);
 end;
 
 // the DPI the form of Control is laid out for
@@ -3788,21 +4193,6 @@ end;
 function ScaledFor(Control: TControl; Size: Integer): Integer;
 begin
   Result := ThemeUi_AtDpi(Size, LaidOutFor(Control));
-end;
-
-// On a tool bar the box is as high as the buttons: with each size, as when its list opens, Windows makes it as high as
-// its font needs. The bar can answer the new height with another size, which must not lead here again without an end
-procedure TComboHook.KeepHeight;
-var
-  Field: Integer;
-begin
-  if FKeeping or not (FControl.Parent is TToolBar) or (Painter.ComboHeight = 0) or (FAround <= 0) or
-    not TWinControl(FControl).HandleAllocated then Exit;
-  Field := ScaledFor(FControl, Painter.ComboHeight) - FAround;
-  if FControl.Perform(CB_GETITEMHEIGHT, WPARAM(-1), 0) = Field then Exit;
-  FKeeping := True;
-  FControl.Perform(CB_SETITEMHEIGHT, WPARAM(-1), Field);
-  FKeeping := False;
 end;
 
 procedure TComboHook.WndProc(var Message: TMessage);
@@ -3827,21 +4217,8 @@ begin
     Message.Result := 1;
     Exit;
   end;
-  Inc(FDepth);
-  try
-    inherited WndProc(Message);
-  finally
-    Dec(FDepth);
-  end;
-  case Message.Msg of
-    WM_CREATE: TakeList;
-    CN_COMMAND: KeepHeight;    // before the list gets its place under the box
-    WM_SIZE, WM_THEMECHANGED, WM_SETFONT, CM_FONTCHANGED: FSized := True;
-  end;
-  // not while Windows is at it
-  if not FSized or (FDepth > 0) then Exit;
-  FSized := False;
-  KeepHeight;
+  inherited WndProc(Message);
+  if Message.Msg = WM_CREATE then TakeList;
 end;
 
 { TTurnedHook }
@@ -4527,21 +4904,9 @@ begin
   if GetWindowLong(TWinControl(FControl).Handle, GWL_STYLE) and (WS_HSCROLL or WS_VSCROLL) <> 0 then
     Result := inherited FrameSize
   else if TWinControl(FControl).Brush.Style = bsClear then
-    Result := 1
+    Result := FocusSize(FControl)
   else
-    Result := Painter.FrameWidth;
-end;
-
-// the first rectangle, of the one or the three given, has become the client area's: it begins at our frame, not at
-// Windows' edge; the scroll bars follow it
-procedure TPanelHook.WndProc(var Message: TMessage);
-var
-  Edge: Integer;
-begin
-  inherited WndProc(Message);
-  if (Message.Msg <> WM_NCCALCSIZE) or not HasFrame then Exit;
-  if inherited HasFrame then Edge := GetSystemMetrics(SM_CXEDGE) else Edge := GetSystemMetrics(SM_CXBORDER);
-  InflateRect(PRect(Message.LParam)^, Edge - FrameSize, Edge - FrameSize);
+    Result := FrameOf(FControl);
 end;
 
 // in Control's client area R, on DC: the theme's frame, on what is beside it, with Inside in its line's corners; one
@@ -5028,7 +5393,7 @@ begin
 end;
 
 const
-  Hooks: array[0..24] of record
+  Hooks: array[0..25] of record
     Control: TControlClass;
     Hook: TThemeHookClass;
   end = (
@@ -5037,6 +5402,7 @@ const
     (Control: TCustomTreeView; Hook: TPaneHook),
     (Control: TCustomGrid; Hook: TPaneHook),
     (Control: TCustomRichEdit; Hook: TRichHook),
+    (Control: TCustomComboBox; Hook: TToolComboHook),
     (Control: TToolBar; Hook: TToolBarHook),
     (Control: TListBox; Hook: TListBoxHook),
     (Control: TCheckListBox; Hook: TListBoxHook),
@@ -5155,36 +5521,45 @@ procedure CopyPixels(List: TCustomImageList; var Images: TImagePixels; Back: Boo
 procedure TurnImages(List: TCustomImageList; out Before, After: TImagePixels); forward;
 
 type
-  // A copy of its owner's images, turned round, for a tool bar on a dark window round white panes: the menus and the
-  // lists have the owner's own. It follows their changes
-  TDarkImages = class(TImageList)
+  // A copy of its owner's images, which follows their changes: turned round, for a tool bar on a dark window round
+  // white panes, where the menus and the lists have the owner's own, or as large as another DPI has them, or both
+  TImagesCopy = class(TImageList)
   private
     FLink: TChangeLink;
     FTaking: Boolean;          // Take is not done yet
+    FTurned: Boolean;
+    FDpi: Integer;
     procedure Take(Sender: TObject);
+    procedure Stretch;
   protected
     procedure Change; override;
   public
-    constructor Create(AOwner: TComponent); override;
+    constructor CreateFor(List: TCustomImageList; Turned: Boolean; Dpi: Integer);
     destructor Destroy; override;
   end;
 
-constructor TDarkImages.Create(AOwner: TComponent);
+constructor TImagesCopy.CreateFor(List: TCustomImageList; Turned: Boolean; Dpi: Integer);
 begin
-  inherited Create(AOwner);
+  inherited Create(List);
+  FTurned := Turned;
+  FDpi := Dpi;
+  {$IFDEF UNICODE}
+  // else the VCL has Windows stretch them once more in a tree
+  Scaled := (Dpi <> 96) or List.IsScaled;
+  {$ENDIF}
   FLink := TChangeLink.Create;
   FLink.OnChange := Take;
-  TCustomImageList(AOwner).RegisterChanges(FLink);
-  Take(AOwner);
+  List.RegisterChanges(FLink);
+  Take(List);
 end;
 
-destructor TDarkImages.Destroy;
+destructor TImagesCopy.Destroy;
 begin
   FLink.Free;
   inherited Destroy;
 end;
 
-procedure TDarkImages.Take(Sender: TObject);
+procedure TImagesCopy.Take(Sender: TObject);
 var
   List: TCustomImageList;
   Before, After: TImagePixels;
@@ -5194,26 +5569,199 @@ begin
   Width := List.Width;
   Height := List.Height;
   Handle := ImageList_Duplicate(List.Handle);
-  TurnImages(Self, Before, After);
+  if FTurned then TurnImages(Self, Before, After);
+  if FDpi <> 96 then Stretch;
   FTaking := False;
   Change;
 end;
 
+// From, W x H pixels with their opacity in them, as ToW x ToH, each mixed from the four round its place
+function StretchPixels(const From: TPixelRow; W, H, ToW, ToH: Integer): TPixelRow;
+type
+  TPlace = record
+    First, Next: Integer;      // the two pixels beside it ...
+    Part: Cardinal;            // ... and how much the second one has of it, in 256ths
+  end;
+var
+  Across: array of TPlace;
+  Down: TPlace;
+  X, Y: Integer;
+  Upper, Lower: PPixels;
+
+  // the place in From for the pixel At of ToSize
+  function PlaceOf(At, Size, ToSize: Integer): TPlace;
+  var
+    Place: Integer;
+  begin
+    Place := EnsureRange(((2 * At + 1) * Size * 128) div ToSize - 128, 0, (Size - 1) * 256);
+    Result.First := Place shr 8;
+    Result.Next := Min(Result.First + 1, Size - 1);
+    Result.Part := Place and $FF;
+  end;
+
+  // two channels at once, which have a byte free between them
+  function Mixed(A, B, Part: Cardinal): Cardinal;
+  const
+    Two = $00FF00FF;
+    Half = $00800080;
+  begin
+    Result := (((A and Two) * (256 - Part) + (B and Two) * Part + Half) shr 8) and Two or
+      (((A shr 8) and Two) * (256 - Part) + ((B shr 8) and Two) * Part + Half) and not Two;
+  end;
+
+begin
+  SetLength(Result, ToW * ToH);
+  SetLength(Across, ToW);
+  for X := 0 to ToW - 1 do Across[X] := PlaceOf(X, W, ToW);
+  for Y := 0 to ToH - 1 do
+  begin
+    Down := PlaceOf(Y, H, ToH);
+    Upper := @From[Down.First * W];
+    Lower := @From[Down.Next * W];
+    for X := 0 to ToW - 1 do
+      with Across[X] do
+        Result[Y * ToW + X] := Mixed(Mixed(Upper[First], Upper[Next], Part), Mixed(Lower[First], Lower[Next], Part),
+          Down.Part);
+  end;
+end;
+// The images as large as FDpi has them. What of each is seen is told by drawing it on black and on white, which does
+// for a list with a mask too
+procedure TImagesCopy.Stretch;
+var
+  W, H, ToW, ToH, I, K, N, X, Y, Opacity, Value: Integer;
+  List: HIMAGELIST;
+  DC: HDC;
+  Bits, Row: PPixels;
+  Bmp: HBITMAP;
+  Image: TPixelRow;
+  Pixel: Cardinal;
+begin
+  W := Width;
+  H := Height;
+  ToW := ThemeUi_AtDpi(W, FDpi);
+  ToH := ThemeUi_AtDpi(H, FDpi);
+  List := ImageList_Create(ToW, ToH, ILC_COLOR32, Count, 1);
+  SetLength(Image, W * H);
+  for I := 0 to Count - 1 do
+  begin
+    DC := PixelDC(2 * W, H, Bits);
+    Fill(DC, Rect(0, 0, W, H), clBlack);
+    Fill(DC, Rect(W, 0, 2 * W, H), clWhite);
+    ImageList_Draw(Handle, I, DC, 0, 0, ILD_TRANSPARENT);
+    ImageList_Draw(Handle, I, DC, W, 0, ILD_TRANSPARENT);
+    GdiFlush;                  // the pixels are there
+    for Y := 0 to H - 1 do
+    begin
+      Row := @Bits[2 * W * Y];
+      for X := 0 to W - 1 do
+      begin
+        Pixel := Row[X];
+        Opacity := EnsureRange(255 - Integer((Row[W + X] shr 8) and $FF) + Integer((Pixel shr 8) and $FF), 0, 255);
+        Image[Y * W + X] := Pixel and $FFFFFF or Cardinal(Opacity) shl 24;
+      end;
+    end;
+    FreeWithBitmap(DC);
+    Image := StretchPixels(Image, W, H, ToW, ToH);
+    DC := PixelDC(ToW, ToH, Bits);
+    for N := 0 to ToW * ToH - 1 do
+    begin
+      // a list is given the full colours beside the opacity
+      Opacity := Image[N] shr 24;
+      Pixel := Cardinal(Opacity) shl 24;
+      if Opacity > 0 then
+        for K := 0 to 2 do
+        begin
+          Value := (Image[N] shr (8 * K)) and $FF;
+          Pixel := Pixel or Cardinal(Min(Value * 255 div Opacity, 255)) shl (8 * K);
+        end;
+      Bits[N] := Pixel;
+    end;
+    Bmp := GetCurrentObject(DC, OBJ_BITMAP);
+    DeleteDC(DC);              // the list takes no bitmap that is in one
+    ImageList_Add(List, Bmp, 0);
+    DeleteObject(Bmp);
+    SetLength(Image, W * H);
+  end;
+  Width := ToW;
+  Height := ToH;
+  Handle := List;
+end;
+
 // told once: a bar that is made anew with a part of the new size keeps buttons for the old one
-procedure TDarkImages.Change;
+procedure TImagesCopy.Change;
 begin
   if not FTaking then inherited Change;
 end;
 
-// those of List, made once; one from another theme can have been made while List's own were turned round
-function DarkImages(List: TCustomImageList): TCustomImageList;
+// The images of List, which can be a copy itself, for Dpi, turned round or not: the program's own, or a copy, each made
+// once. D7 Studio's VCL makes a list itself as large as the DPI has it, RAD Studio's a TVirtualImageList alone, which
+// IsScaled tells
+function ImagesFor(List: TCustomImageList; Turned: Boolean; Dpi: Integer): TCustomImageList;
+var
+  I: Integer;
 begin
   Result := List;
-  if (List = nil) or (List is TDarkImages) then Exit;
-  Result := TCustomImageList(PartOf(List, TDarkImages));
-  if Result = nil then Result := TDarkImages.Create(List) else TDarkImages(Result).Take(List);
+  if List = nil then Exit;
+  if List is TImagesCopy then Result := TCustomImageList(List.Owner);
+  {$IFDEF UNICODE}
+  if Result.IsScaled or (Result.Count = 0) then
+  {$ENDIF}
+    Dpi := 96;
+  if not Turned and (Dpi = 96) then Exit;
+  for I := 0 to Result.ComponentCount - 1 do
+    if (Result.Components[I] is TImagesCopy) and (TImagesCopy(Result.Components[I]).FTurned = Turned) and
+      (TImagesCopy(Result.Components[I]).FDpi = Dpi) then
+    begin
+      Result := TCustomImageList(Result.Components[I]);
+      Exit;
+    end;
+  Result := TImagesCopy.CreateFor(Result, Turned, Dpi);
 end;
 
+// List's copies follow a change of its pixels, which the list does not tell
+procedure RenewCopies(List: TCustomImageList);
+var
+  I: Integer;
+begin
+  for I := 0 to List.ComponentCount - 1 do
+    if List.Components[I] is TImagesCopy then TImagesCopy(List.Components[I]).Take(List);
+end;
+
+// The images of Part, a tool bar, a list or a tree, as the theme and the DPI of its form have them, whichever it has
+// now. Only another list is given: the VCL has a bar make all its buttons again, also for the same one
+procedure FitImages(Part: TComponent);
+var
+  Dpi: Integer;
+  Turned: Boolean;
+  Wanted: TCustomImageList;
+
+  function Differ(List: TCustomImageList; Turned: Boolean = False): Boolean;
+  begin
+    Wanted := ImagesFor(List, Turned, Dpi);
+    Result := Wanted <> List;
+  end;
+
+begin
+  if not (Part is TWinControl) then Exit;
+  Dpi := LaidOutFor(TControl(Part));
+  if Part is TToolBar then
+    with TToolBar(Part) do
+    begin
+      Turned := Painter.OnBar(Painter.BarColor);
+      if Differ(Images, Turned) then Images := Wanted;
+      if Differ(DisabledImages, Turned) then DisabledImages := Wanted;
+      if Differ(HotImages) then HotImages := Wanted;
+    end
+  else if Part is TListView then
+    with TListView(Part) do
+    begin
+      if Differ(SmallImages) then SmallImages := Wanted;
+      if Differ(LargeImages) then LargeImages := Wanted;
+    end
+  else if Part is TCustomTreeView then
+    with TTreeViewAccess(Part) do
+      if Differ(Images) then Images := Wanted;
+end;
 type
   // The images of its owner, turned round in the list itself. D7 Studio's VCL makes a list again for each DPI, from the
   // images it had as it was scaled first. A form shown first at another DPI was scaled before its images were turned:
@@ -5250,6 +5798,7 @@ begin
   Scaled := False;
   {$IFEND}
   TurnImages(List, FBefore, FAfter);
+  RenewCopies(List);
   if not Scaled then Exit;
   FHandle := List.Handle;
   FLink := TChangeLink.Create;
@@ -5317,6 +5866,7 @@ begin
     if (Length(Now[I]) > 0) and (Length(Now[I]) = Length(FAfter[I])) and
       CompareMem(@Now[I][0], @FAfter[I][0], Length(Now[I]) * SizeOf(Cardinal)) then Now[I] := FBefore[I];
   CopyPixels(List, Now, True);
+  RenewCopies(List);
 end;
 
 procedure TTurnedImages.Changed(Sender: TObject);
@@ -5327,6 +5877,7 @@ begin
   if not List.HandleAllocated or (List.Handle = FHandle) then Exit;
   FHandle := List.Handle;
   TurnImages(List, FBefore, FAfter);
+  RenewCopies(List);
 end;
 
 // Windows asks for the sizes of Menu's items again
@@ -5380,6 +5931,41 @@ begin
   if Width <> Control.Width then Control.Width := Width;
 end;
 
+// The room Control leaves round what is in it: a panel has a property of its own for it, which hides that of all
+// controls with a window
+function BorderOf(Control: TWinControl): Integer;
+begin
+  if Control is TCustomPanel then Result := TPanelAccess(Control).BorderWidth
+  else Result := TWinControlAccess(Control).BorderWidth;
+end;
+
+// That at the DPI of the form: the VCL has it as wide at every DPI, unlike a splitter beside it. One the program sets
+// later is for the DPI there is then. Not for a tool bar, whose room is the painter's. Sized: the control has its size
+// for this border already, as a form whose DPI changes; else a form that cannot be sized grows with it
+procedure FitBorder(Control: TWinControl; Sized: Boolean);
+var
+  Look: TOwnLook;
+  Dpi, More: Integer;
+begin
+  if Control is TToolBar then Exit;
+  Look := LookOf(Control);
+  Dpi := LaidOutFor(Control);
+  if (Look.FBorderDpi = 0) or (BorderOf(Control) <> Look.FBorderGiven) then
+  begin
+    Look.FBorder := BorderOf(Control);
+    if Look.FBorderDpi = 0 then Look.FBorderDpi := 96 else Look.FBorderDpi := Dpi;
+  end;
+  Look.FBorderGiven := MulDiv(Look.FBorder, Dpi, Look.FBorderDpi);
+  More := 2 * (Look.FBorderGiven - BorderOf(Control));
+  if More = 0 then Exit;
+  if Control is TCustomPanel then TPanelAccess(Control).BorderWidth := Look.FBorderGiven
+  else TWinControlAccess(Control).BorderWidth := Look.FBorderGiven;
+  if Sized or not (Control is TCustomForm) or (Control.Parent <> nil) or not Control.HandleAllocated or
+    (TFormAccess(Control).BorderStyle in [bsSizeable, bsSizeToolWin]) then Exit;
+  ResizeWindow(TCustomForm(Control), GetWindowLong(Control.Handle, GWL_STYLE), Control.Width + More,
+    Control.Height + More);
+end;
+
 procedure FitWidths(Bar: TToolBar);
 var
   I: Integer;
@@ -5403,7 +5989,7 @@ var
 
     procedure AddIn(Part: TComponent);
     begin
-      if not ((Part is TCustomForm) or (Part is TThemeHook) or (Part is TOwnLook) or (Part is TDarkImages) or
+      if not ((Part is TCustomForm) or (Part is TThemeHook) or (Part is TOwnLook) or (Part is TImagesCopy) or
         (Part is TTurnedImages)) and (Parts.IndexOf(Part) < 0) then Add(Part);
     end;
 
@@ -5439,16 +6025,13 @@ begin
         if Part is Hooks[I].Control then Hooks[I].Hook.Create(Part);
     end;
     Painter.Adapt(TCustomForm(FControl), TControl(Part));
+    FitImages(Part);
   end;
+  if Part is TWinControl then FitBorder(TWinControl(Part), False);
   if Part is TToolBar then
   begin
     Bar := TToolBar(Part);
     FitWidths(Bar);
-    if Painter.OnBar(Painter.BarColor) then
-    begin
-      Bar.Images := DarkImages(Bar.Images);
-      Bar.DisabledImages := DarkImages(Bar.DisabledImages);
-    end;
     PlaceControls(Bar);
   end
   else if (Part is TControl) and (TControl(Part).Parent is TToolBar) then FitWidth(TControl(Part))
@@ -5487,12 +6070,64 @@ begin
   ShowBar(Form);
 end;
 
+// The rows of List as high as its font, its images and its check boxes are now, and its scroll bar by those: Windows
+// keeps the one the former rows needed until the list has another size. RAD Studio's check list got its rows while the
+// form had its former DPI
+procedure FitRows(List: TWinControl);
+var
+  Hook: TComponent;
+  R: TRect;
+begin
+  if not List.HandleAllocated then Exit;
+  Hook := PartOf(List, TListViewHook);
+  if Hook <> nil then
+  begin
+    TListViewHook(Hook).KeepImages;
+    TListViewHook(Hook).DrawMarks;
+  end;
+  if not (List is TCustomListBox) or (List is TCheckListBox) then List.Perform(CM_FONTCHANGED, 0, 0);
+  Windows.GetClientRect(List.Handle, R);
+  List.Perform(WM_SIZE, SIZE_RESTORED, MakeLParam(R.Right, R.Bottom));
+end;
+
+// The arrows beside their edit as high as that, which has the height its font needs: the VCL has scaled the arrows by
+// themselves
+procedure FitArrows(Arrows: TUpDown);
+begin
+  if (Arrows.Associate <> nil) and (Arrows.Associate.Parent = Arrows.Parent) then
+    Arrows.SetBounds(Arrows.Left, Arrows.Associate.Top, Arrows.Width, Arrows.Associate.Height);
+end;
+
 // the form is laid out for another DPI
 procedure TFormHook.FitPart(Part: TComponent);
+var
+  Hook: TComponent;
 begin
+  FitImages(Part);
+  if Part is TUpDown then FitArrows(TUpDown(Part));
+  Hook := PartOf(Part, TToolComboHook);
+  if Hook <> nil then TToolComboHook(Hook).Fit;
+  if (Part is TListView) or (Part is TCustomListBox) then FitRows(TWinControl(Part));
+  {$IFNDEF UNICODE}
+  Hook := PartOf(Part, TRichHook);
+  if Hook <> nil then TRichHook(Hook).FitZoom;
+  {$ENDIF}
+  if Part is TWinControl then FitBorder(TWinControl(Part), True);
   if not (Part is TToolBar) then Exit;
+  Hook := PartOf(Part, TToolBarHook);
+  if Hook <> nil then TToolBarHook(Hook).FitRoom;
   FitWidths(TToolBar(Part));
   PlaceControls(TToolBar(Part));
+end;
+
+// ... with all that is on it
+procedure TFormHook.FitForm;
+var
+  Form: TCustomForm;
+begin
+  Form := TCustomForm(FControl);
+  if FTaken then ForParts(Form, FitPart);
+  if Form.Menu <> nil then Remeasure(Form.Menu);
 end;
 
 // Before and after the theme or another DPI comes: with another style, font or size, which can be its parent's, Windows
@@ -5536,13 +6171,6 @@ var
   Own: TComponent;
   I: Integer;
 begin
-  if Part is TToolBar then
-    with TToolBar(Part) do
-    begin
-      // the bar makes its buttons again with each list it is given
-      if Images is TDarkImages then Images := TCustomImageList(Images.Owner);
-      if DisabledImages is TDarkImages then DisabledImages := TCustomImageList(DisabledImages.Owner);
-    end;
   for I := 0 to Part.ComponentCount - 1 do
     if Part.Components[I] is TThemeHook then TThemeHook(Part.Components[I]).FLeftOut := False;
   Own := PartOf(Part, TOwnLook);
@@ -5636,22 +6264,9 @@ begin
   ShowCaptionBar(TCustomForm(FControl));
 end;
 
-// Wnd, a combo box on a tool bar, as high as the bar's buttons at the DPI its form has now, and centred by that
-function FitCombo(Wnd: HWND; Param: LPARAM): BOOL; stdcall;
-var
-  Control: TWinControl;
-  Hook: TComponent;
-begin
-  Result := True;
-  Control := FindControl(Wnd);
-  if (Control = nil) or not (Control.Parent is TToolBar) then Exit;
-  Hook := PartOf(Control, TComboHook);
-  if Hook = nil then Exit;
-  TComboHook(Hook).KeepHeight;
-  PlaceControls(TToolBar(Control.Parent));
-end;
-
 procedure TFormHook.WndProc(var Message: TMessage);
+const
+  SelectDelay = 200;           // ms
 var
   Form: TCustomForm;
   Bar: HMENU;
@@ -5666,8 +6281,6 @@ begin
     if FTaken then TakeLate else TakeForm;
   if Message.Msg = LateMessage then
   begin
-    if FKept then ForParts(Form, SelectAgain);
-    FKept := False;
     if FTaken then
     begin
       TakeLate;
@@ -5683,11 +6296,19 @@ begin
   if (Message.Msg = WM_NCPAINT) and FTaken and (Painter.IsTitleLate(Form) or NeedsBar(Form)) then
     PostMessage(Form.Handle, LateMessage, 0, 0);
   // the first message of a change of the DPI: the controls are told before the form and after it, which selects the
-  // texts. That is made up for once all of it is over
-  if (Message.Msg = WM_GETDPISCALEDSIZE) and FTaken and not FKept then
+  // texts. That is made up for with the form's own message and by a timer after it. When another program moves the
+  // window there are pauses between all these, in which a message posted before would come too early
+  if (Message.Msg = WM_GETDPISCALEDSIZE) and FTaken then
   begin
-    ForParts(Form, KeepSelection);
-    FKept := PostMessage(Form.Handle, LateMessage, 0, 0);
+    if not FKept then ForParts(Form, KeepSelection);
+    FNoted := True;
+  end;
+  if (Message.Msg = WM_TIMER) and (Message.WParam = WPARAM(Self)) then
+  begin
+    KillTimer(Form.Handle, WPARAM(Self));
+    if FKept then ForParts(Form, SelectAgain);
+    FKept := False;
+    Exit;
   end;
   // a menu of the bar opens or closes: where its item is, for MenuFrame
   if ((Message.Msg = WM_INITMENUPOPUP) and (HiWord(Message.LParam) = 0)) or (Message.Msg = WM_UNINITMENUPOPUP) then
@@ -5701,23 +6322,69 @@ begin
           ThemeUi_AtDpi(Painter.BarDrop, ThemeUi_DpiOf(Form.Handle)));
       end;
   end;
+  if Message.Msg = WM_DPICHANGED then FScaling := True;
   if (Message.Msg = CM_SHOWINGCHANGED) and Form.Showing and Painter.Dark and (Form.Parent = nil) then
     ShowPainted(Message)
   else if not HandleMenuMessage(Message, Form) then inherited WndProc(Message);
   // the VCL makes the bar's menu again when its items change
   if Message.Msg = CM_MENUCHANGED then ShowBar(Form);
-  // the message for it went with the former window
-  if (Message.Msg = WM_CREATE) and (FKept or (FLate <> nil) and (FLate.Count > 0)) then
+  // the message and the timer for it went with the former window
+  if (Message.Msg = WM_CREATE) and (FLate <> nil) and (FLate.Count > 0) then
     PostMessage(Form.Handle, LateMessage, 0, 0);
+  if FKept and (Message.Msg = WM_CREATE) then SetTimer(Form.Handle, WPARAM(Self), SelectDelay, nil);
   // RAD Studio's form tells its new DPI only once all on it is scaled
   if Message.Msg = WM_DPICHANGED then
   begin
-    EnumChildWindows(Form.Handle, @FitCombo, 0);
-    if FTaken then ForParts(Form, FitPart);
-    if Form.Menu <> nil then Remeasure(Form.Menu);
+    FScaling := False;
+    FitForm;
+    Painter.FitCaption(Form, True);
+    if FNoted or FKept then
+    begin
+      ForParts(Form, SelectAgain);
+      FNoted := False;
+      FKept := SetTimer(Form.Handle, WPARAM(Self), SelectDelay, nil) <> 0;
+    end;
+  end
+  // Without that message: a form in another one, and with D7 Studio's VCL one that is shown first on a monitor with
+  // another DPI, which is scaled after it has got the theme
+  {$IF Declared(CM_DPICHANGED)}
+  else if (Message.Msg = CM_DPICHANGED) and not FScaling then
+  begin
+    if FTaken then FitBorder(Form, False);
+    FitForm;
+    Painter.FitCaption(Form, False);
+    if FTaken then ForParts(Form, SelectAgain);
   end;
+  {$ELSE}
+  else if Message.Msg = WM_DPICHANGED_AFTERPARENT then FitForm;
+  {$IFEND}
   Painter.FormMessage(Form, Message);
 end;
+
+{$IF CompilerVersion >= 33}
+type
+  // RAD Studio scales a form as it is loaded, but not the window of one whose form file tells its Width and Height, as
+  // Delphi 7 writes them, in the place of ClientWidth and ClientHeight: with its contents three times as large it would
+  // be as small as before. It is sized as the VCL tells that it begins; a ClientWidth has the last word after that
+  TLoadScaler = class
+    class procedure Take(const Sender: TObject; const M: System.Messaging.TMessage);
+  end;
+
+class procedure TLoadScaler.Take(const Sender: TObject; const M: System.Messaging.TMessage);
+var
+  Scale: TChangeScaleMessage;
+  Form: TFormAccess;
+begin
+  Scale := TChangeScaleMessage(M);
+  if (Painter = nil) or not (Scale.Sender is TCustomForm) then Exit;
+  Form := TFormAccess(Scale.Sender);
+  // the VCL scales the size of a maximized one for its time after that itself
+  if ([csLoading, csDesigning] * Form.ComponentState = [csLoading]) and (Form.Parent = nil) and
+    (Form.FormStyle <> fsMDIChild) and (Form.WindowState <> wsMaximized) and
+    ([sfWidth, sfHeight] * Form.ScalingFlags = [sfWidth, sfHeight]) then
+    Form.SetBounds(Form.Left, Form.Top, MulDiv(Form.Width, Scale.M, Scale.D), MulDiv(Form.Height, Scale.M, Scale.D));
+end;
+{$IFEND}
 
 { TThemePopupList }
 
@@ -5786,7 +6453,7 @@ const
   PressedOver: array[Boolean] of Integer = (6, 11);
   FadeIn = 130;               // ms, of the box under the mouse on Windows' title bar
   FadeOut = 200;
-  // The caption of a dialog
+  // The caption of a dialog, at 96 dpi
   CaptionHeight = 46;         // of the room for it, over the client area
   CaptionButtons = 30;        // of the buttons in it
   CaptionLeft = 16;           // before its text and what is in the dialog, at the least
@@ -5913,6 +6580,8 @@ type
   private
     FLeft: Integer;           // before its text, which is over the left edge of what is in the dialog
     FRoom: Integer;           // at both sides of the client area, where the form has less than CaptionLeft
+    FDpi: Integer;            // these are for
+    function AtNow(Size: Integer): Integer;
     procedure Draw(DC: HDC; const R: TRect);
   end;
 
@@ -5925,6 +6594,7 @@ type
     FLayer: HWND;                   // 0 until it is needed
     FArea: TRect;                   // its place, from the form's window's corner
     FDpi: Integer;                  // the buttons are laid out for
+    FMiddle: Integer;               // of Windows' own buttons beside them, twice: Top + Bottom
     FActive: Boolean;               // the title bar looks it
     FFadedAt: Cardinal;
     function Form: TCustomForm;
@@ -5977,8 +6647,10 @@ type
     procedure TakeTitleSizes;
     procedure TakeTitle(Form: TCustomForm);
     procedure TakeCaption(Form: TCustomForm);
+    procedure SizeCaption(Form: TCustomForm; Width, Height: Integer);
     procedure CutTitle(Form: TCustomForm; var Place: TWindowPos);
     function TitleSize(Form: TCustomForm; Size: Integer): Integer;
+    function ButtonsBottom(Form: TCustomForm; const Row: TRect): Integer;
     procedure TitlePlaces(Form: TCustomForm; out Row, Items: TRect);
     function TitleHit(Form: TCustomForm; X, Y: Integer): Integer;
     function PlaceCaptionButtons(Form: TCustomForm; const Row, Items: TRect; Left: Integer): Integer;
@@ -6012,6 +6684,8 @@ type
     function LineColor(Ground: TColor): TColor; override;
     procedure ToolBar(DC: HDC; Bar: TToolBar; const R: TRect); override;
     function ToolBarRoom(Bar: TToolBar; out Room: TRect): Boolean; override;
+    function BarDown(Form: TCustomForm): Integer; override;
+    procedure FitCaption(Form: TCustomForm; Sized: Boolean); override;
     procedure Tabs(DC: HDC; Control: TCustomTabControl); override;
     procedure Button(DC: HDC; Control: TButton; const R: TRect; Hot, Pressed: Boolean); override;
     procedure Mark(DC: HDC; const R: TRect; Radio: Boolean; State: Integer; OnBar: Boolean = False); override;
@@ -6152,12 +6826,6 @@ begin
   Put(Wnd, Over, SWP_SHOWWINDOW);
 end;
 
-// a TColor as a pixel, and back
-function Swapped(Color: Integer): Integer;
-begin
-  Result := RGB(GetBValue(Color), GetGValue(Color), GetRValue(Color));
-end;
-
 const
   CornersSize = 2 * Radius;    // of a box of corners alone
 
@@ -6198,10 +6866,11 @@ begin
   Result := Corners[I].DC;
 end;
 
-// R with rounded corners: Inside with an edge of 1 px, on Outside
-procedure RoundBox(DC: HDC; const R: TRect; Inside, Edge, Outside: TColor);
+// R with rounded corners: Inside with an edge of Line px, on Outside
+procedure RoundBox(DC: HDC; const R: TRect; Inside, Edge, Outside: TColor; Line: Integer);
 var
   Box: HDC;
+  Inner: TRect;
 
   procedure Corner(X, Y, FromX, FromY: Integer);
   begin
@@ -6209,6 +6878,15 @@ var
   end;
 
 begin
+  if Line > 1 then
+  begin
+    // a full box, and in it one with the line's last pixel
+    RoundBox(DC, R, Edge, Edge, Outside);
+    Inner := R;
+    InflateRect(Inner, 1 - Line, 1 - Line);
+    RoundBox(DC, Inner, Inside, Edge, Edge);
+    Exit;
+  end;
   FillBox(DC, R, Inside, Edge);
   Box := CornersOf(Inside, Edge, Outside);
   Corner(R.Left, R.Top, 0, 0);
@@ -6935,7 +7613,7 @@ end;
 procedure TColorPainter.TakeCaption(Form: TCustomForm);
 var
   C: TRect;
-  I, Left: Integer;
+  I, Left, Least: Integer;
   Caption: TDialogCaption;
 begin
   if not (TFormAccess(Form).BorderStyle in [bsDialog, bsSizeable]) or
@@ -6944,12 +7622,43 @@ begin
   Left := MaxInt;
   for I := 0 to Form.ControlCount - 1 do
     if Form.Controls[I].Visible and (Form.Controls[I].Left > 0) then Left := Min(Left, Form.Controls[I].Left);
-  if Left = MaxInt then Left := CaptionLeft;
+  Least := ScaledFor(Form, CaptionLeft);
+  if Left = MaxInt then Left := Least;
   Caption := TDialogCaption.Create(Form);
-  Caption.FLeft := Max(Left, CaptionLeft) + 1;
-  Caption.FRoom := Max(CaptionLeft - Left, 0);
+  Caption.FDpi := LaidOutFor(Form);
+  Caption.FLeft := Max(Left, Least) + ScaledFor(Form, 1);
+  Caption.FRoom := Max(Least - Left, 0);
+  SizeCaption(Form, C.Right, C.Bottom);
+end;
+
+// Form, a dialog with the caption drawn here, as large as its client area of Width x Height px needs it
+procedure TColorPainter.SizeCaption(Form: TCustomForm; Width, Height: Integer);
+var
+  Caption: TDialogCaption;
+begin
+  Caption := CaptionOf(Form);
   ResizeWindow(Form, GetWindowLong(Form.Handle, GWL_STYLE) and not (WS_CAPTION or WS_THICKFRAME),
-    C.Right + 2 * (Caption.FRoom + 1), C.Bottom + CaptionHeight + 1);
+    Width + 2 * (Caption.AtNow(Caption.FRoom) + TitleSize(Form, 1)),
+    Height + TitleSize(Form, CaptionHeight) + TitleSize(Form, 1));
+end;
+
+// The caption is as much larger or smaller as the dialog. A window scaled before it was seen has the size the VCL gave
+// it for its client area and the frame Windows would draw for its style: it does not know of the caption
+procedure TColorPainter.FitCaption(Form: TCustomForm; Sized: Boolean);
+var
+  R: TRect;
+begin
+  if not HasCaption(Form) then Exit;
+  if Sized then
+  begin
+    NewBorder(Form);
+    Exit;
+  end;
+  R := Rect(0, 0, 0, 0);
+  if Assigned(FrameForDpi) then
+    FrameForDpi(R, GetWindowLong(Form.Handle, GWL_STYLE), False, GetWindowLong(Form.Handle, GWL_EXSTYLE),
+      ThemeUi_DpiOf(Form.Handle));
+  SizeCaption(Form, Form.Width - (R.Right - R.Left), Form.Height - (R.Bottom - R.Top));
 end;
 
 // The form's title bar gives its place to a TTitleRow, in Windows 11 only (an older one refuses the title's colour).
@@ -7029,26 +7738,52 @@ begin
   OffsetRect(R, -W.Left, -W.Top);
 end;
 
-// Size at the DPI of Form, for its title row; a dialog's caption has one size at every DPI
+// Size at the DPI of Form, for its title row, which is beside Windows' menu bar; a dialog's caption goes by what the
+// dialog is laid out for, as the VCL can leave that as it is
 function TColorPainter.TitleSize(Form: TCustomForm; Size: Integer): Integer;
 begin
-  if HasCaption(Form) then Result := Size else Result := ThemeUi_AtDpi(Size, ThemeUi_DpiOf(Form.Handle));
+  if CaptionOf(Form) <> nil then Result := ScaledFor(Form, Size)
+  else Result := ThemeUi_AtDpi(Size, ThemeUi_DpiOf(Form.Handle));
+end;
+
+// how thick the line is that Windows draws round Wnd, over what is at its edge
+function FrameLine(Wnd: HWND): Integer;
+begin
+  if DwmGetWindowAttribute(Wnd, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, @Result, SizeOf(Result)) <> S_OK then Result := 1;
+end;
+
+// where the buttons of Form's title end, which begin at the top of Row
+function TColorPainter.ButtonsBottom(Form: TCustomForm; const Row: TRect): Integer;
+begin
+  if HasCaption(Form) then Result := TitleSize(Form, CaptionButtons) else Result := Row.Bottom;
+end;
+
+function TColorPainter.BarDown(Form: TCustomForm): Integer;
+var
+  Row, Items, Item: TRect;
+begin
+  Result := 0;
+  if (Form = nil) or not HasTitleRow(Form) or not BarItemPlace(Form, 0, Item) then Exit;
+  TitlePlaces(Form, Row, Items);
+  Result := Items.Top + TitleSize(Form, BarRise) - Item.Top;
 end;
 
 // the title row and, in it, the boxes of the menu bar's items with the room before them, from the window's corner; a
-// dialog's caption, without items: Items tells where the buttons are, which end TitleRoom under it
+// dialog's caption, without items: Items tells where the buttons are. Items is in the middle of what is seen of the
+// buttons, whose top is under the line round the window
 procedure TColorPainter.TitlePlaces(Form: TCustomForm; out Row, Items: TRect);
 var
   W, C, Last: TRect;
+  Down: Integer;
 begin
   C := ClientPlace(Form.Handle, W);
   if HasCaption(Form) then
   begin
     Row := Rect(0, 0, W.Right, C.Top);
-    Items := Rect(-BarLead, TitleRoom, 0, CaptionButtons - TitleRoom);
-    Exit;
-  end;
-  if BarItemPlace(Form, 0, Items) and BarItemPlace(Form, GetMenuItemCount(GetMenu(Form.Handle)) - 1, Last) then
+    Items := Rect(-TitleSize(Form, BarLead), TitleSize(Form, TitleRoom), 0,
+      TitleSize(Form, CaptionButtons) - TitleSize(Form, TitleRoom));
+  end
+  else if BarItemPlace(Form, 0, Items) and BarItemPlace(Form, GetMenuItemCount(GetMenu(Form.Handle)) - 1, Last) then
   begin
     Items.Right := Last.Right;
     Dec(Items.Top, TitleSize(Form, BarRise));
@@ -7056,7 +7791,12 @@ begin
   end
   else
     Items := Rect(C.Left, 0, C.Left + TitleSize(Form, BarLead), 0);
-  Row := Rect(C.Left, 0, C.Right, Items.Bottom + TitleSize(Form, TitleRoom));
+  if not HasCaption(Form) then Row := Rect(C.Left, 0, C.Right, Items.Bottom + TitleSize(Form, TitleRoom));
+  if Items.Bottom <= 0 then Exit;
+  Down := ButtonsBottom(Form, Row) - Items.Top - Items.Bottom;
+  if WindowBorder and not IsZoomed(Form.Handle) then Inc(Down, FrameLine(Form.Handle));
+  // half a pixel goes up: a text has its odd one at the top
+  OffsetRect(Items, 0, (Down - Down and 1) div 2);
 end;
 
 // how many of TitleButtons Form has
@@ -7072,10 +7812,13 @@ function EdgeHit(Form: TCustomForm; X, Y, W, H: Integer): Integer;
 const
   Hits: array[-1..1, -1..1] of Integer = ((HTTOPLEFT, HTTOP, HTTOPRIGHT), (HTLEFT, 0, HTRIGHT),
     (HTBOTTOMLEFT, HTBOTTOM, HTBOTTOMRIGHT));
+var
+  Edge: Integer;
 begin
   Result := 0;
+  Edge := ScaledFor(Form, SizeEdge);
   if (TFormAccess(Form).BorderStyle = bsSizeable) and not IsZoomed(Form.Handle) then
-    Result := Hits[Ord(Y >= H - SizeEdge) - Ord(Y < SizeEdge), Ord(X >= W - SizeEdge) - Ord(X < SizeEdge)];
+    Result := Hits[Ord(Y >= H - Edge) - Ord(Y < Edge), Ord(X >= W - Edge) - Ord(X < Edge)];
 end;
 
 // what is at X, Y of the screen in the title row or a dialog's caption, or at its edges, as WM_NCHITTEST tells it; 0:
@@ -7103,7 +7846,7 @@ begin
   if Bar <> nil then Result := Bar.HitAt(X, Y);
   if Result <> 0 then Exit;
   I := (Row.Right - 1 - X) div TitleSize(Form, TitleButtonWidth);
-  if (I < TitleButtonCount(Form)) and (Y < Items.Bottom + TitleSize(Form, TitleRoom)) then Result := TitleButtons[I]
+  if (I < TitleButtonCount(Form)) and (Y < ButtonsBottom(Form, Row)) then Result := TitleButtons[I]
   else if X < Items.Left + TitleSize(Form, BarLead) then Result := HTSYSMENU
   else if X < Items.Right then Result := HTMENU
   else Result := HTCAPTION;
@@ -7118,7 +7861,7 @@ begin
   Result := Row.Right - TitleButtonCount(Form) * TitleSize(Form, TitleButtonWidth);
   Bar := CaptionBarOf(Form);
   if Bar <> nil then
-    Result := Bar.Arrange(Rect(Left, Row.Top, Result, Items.Bottom + TitleSize(Form, TitleRoom)), TitleSize(Form, 96));
+    Result := Bar.Arrange(Rect(Left, Row.Top, Result, ButtonsBottom(Form, Row)), TitleSize(Form, 96));
 end;
 
 // Form's buttons at the right of its title row or its caption, which is on Ground (TitlePlaces)
@@ -7154,7 +7897,7 @@ begin
   Width := TitleSize(Form, TitleButtonWidth);
   for I := 0 to TitleButtonCount(Form) - 1 do
   begin
-    R := Rect(Row.Right - (I + 1) * Width, Row.Top, Row.Right - I * Width, Items.Bottom + TitleSize(Form, TitleRoom));
+    R := Rect(Row.Right - (I + 1) * Width, Row.Top, Row.Right - I * Width, ButtonsBottom(Form, Row));
     Ink := Box(R, TitleButtons[I]);
     if (TitleButtons[I] = HTMAXBUTTON) and IsZoomed(Form.Handle) then Sign := RestoreSign else Sign := TitleSigns[I];
     Glyph(DC, Sign, TitleSize(Form, TitleSignSize), Rect(R.Left, Items.Top, R.Right, Items.Bottom), Ink, False);
@@ -7183,12 +7926,18 @@ begin
   TitlePlaces(Form, Row, Items);
   if GetActiveWindow = Form.Handle then Ink := clWindowText else Ink := Blend(Ground, Shade.Ink, Shade.Gray);
   Fill(DC, R, Ground);
-  SelectObject(DC, KeptFont(CaptionFont, CaptionSize, FW_BOLD));
+  SelectObject(DC, KeptFont(CaptionFont, TitleSize(Form, CaptionSize), FW_BOLD));
   Name := TFormAccess(Form).Caption;
-  Left := CaptionOf(Form).FLeft;
-  Text(DC, Name, Rect(Left, CaptionTop, PlaceCaptionButtons(Form, Row, Items, Left + TextWidth(DC, Name, DT_NOPREFIX)),
-    Row.Bottom), DT_NOPREFIX or DT_END_ELLIPSIS, Ink);
+  Left := CaptionOf(Form).AtNow(CaptionOf(Form).FLeft);
+  Text(DC, Name, Rect(Left, TitleSize(Form, CaptionTop), PlaceCaptionButtons(Form, Row, Items,
+    Left + TextWidth(DC, Name, DT_NOPREFIX)), Row.Bottom), DT_NOPREFIX or DT_END_ELLIPSIS, Ink);
   DrawTitleButtons(Form, DC, Row, Items, Ground);
+end;
+
+// Size, taken at FDpi, for what the form is laid out for now
+function TDialogCaption.AtNow(Size: Integer): Integer;
+begin
+  Result := MulDiv(Size, LaidOutFor(TCustomForm(Owner)), FDpi);
 end;
 
 procedure TDialogCaption.Draw(DC: HDC; const R: TRect);
@@ -7268,7 +8017,7 @@ begin
     Inside := Blend(BarColor, clWhite, ShadeOn(BarColor).Fill / 255);
     RoundBox(B.DC, R, Inside, Hot(BarColor), BarColor);
     InflateRect(R, -Pad, 0);
-    Text(B.DC, Name, R, DT_NOPREFIX or DT_END_ELLIPSIS, Blend(Inside, InkOn(BarColor),
+    CapitalText(B.DC, Name, R, DT_NOPREFIX or DT_END_ELLIPSIS, Blend(Inside, InkOn(BarColor),
       ShadeOn(BarColor).Title[GetActiveWindow = Form.Handle]));
   end;
   DrawTitleButtons(Form, B.DC, Row, Items, BarColor);
@@ -7298,7 +8047,7 @@ end;
 // Windows' business, by what WM_NCHITTEST tells it
 function TColorPainter.TakeMessage(Form: TCustomForm; var Message: TMessage): Boolean;
 var
-  W, Row, Items: TRect;
+  W, Items: TRect;
 
   // Form, with a title row, has scroll bars of its own, or had one since it has the row
   function HadBars: Boolean;
@@ -7329,9 +8078,9 @@ begin
       WM_NCCALCSIZE:
         begin
           // the caption, the room beside it and the pixel under the line round the window
-          InflateRect(PRect(Message.LParam)^, -CaptionOf(Form).FRoom - 1, 0);
-          Inc(PRect(Message.LParam)^.Top, CaptionHeight);
-          Dec(PRect(Message.LParam)^.Bottom);
+          with CaptionOf(Form) do InflateRect(PRect(Message.LParam)^, -AtNow(FRoom) - TitleSize(Form, 1), 0);
+          Inc(PRect(Message.LParam)^.Top, TitleSize(Form, CaptionHeight));
+          Dec(PRect(Message.LParam)^.Bottom, TitleSize(Form, 1));
           Message.Result := 0;
           Result := True;
           Exit;
@@ -7387,11 +8136,9 @@ begin
   if (Message.Msg <> WM_NCMOUSELEAVE) and (Message.WParam = HTMENU) then
   begin
     // Windows knows the items alone, not all of their boxes
-    TitlePlaces(Form, Row, Items);
+    BarItemPlace(Form, 0, Items);
     GetWindowRect(Form.Handle, W);
-    with TWMNCHitMessage(Message) do
-      YCursor := EnsureRange(YCursor, W.Top + Items.Top + TitleSize(Form, BarRise),
-        W.Top + Items.Bottom - TitleSize(Form, BarSink) - 1);
+    with TWMNCHitMessage(Message) do YCursor := EnsureRange(YCursor, W.Top + Items.Top, W.Top + Items.Bottom - 1);
   end;
   Result := TakeTitleMouse(Form, Message);
   if Result or (Message.Msg <> WM_NCLBUTTONDOWN) and (Message.Msg <> WM_NCLBUTTONDBLCLK) then Exit;
@@ -7711,7 +8458,7 @@ begin
   if Down then
   begin
     Dec(X, Half - 1);
-    Dec(Y, Half div 2);
+    Dec(Y, ThemeUi_AtDpi(Deep, Dpi) div 2);
   end
   else
   begin
@@ -7929,9 +8676,7 @@ begin
     Chevron(DC, R.Right - Half - 1, (R.Top + R.Bottom) div 2, True, Ink, Dpi);
     Dec(R.Right, 2 * Half + High div 4);
   end;
-  // an odd pixel goes over the text, not under it as by DT_VCENTER: it stands as the signs and the arrow do
-  Inc(R.Top, (R.Bottom - R.Top - High) and 1);
-  ThemeUi.Text(DC, ShownText, R, DT_HIDEPREFIX or DT_END_ELLIPSIS, Ink);
+  CapitalText(DC, ShownText, R, DT_HIDEPREFIX or DT_END_ELLIPSIS, Ink);
 end;
 
 { TCaptionBar }
@@ -8049,7 +8794,7 @@ var
   Hook: TComponent;
   W, Commands, Frame: TRect;
   Corner, Last: TPoint;
-  Wide, Shown, Border: Integer;
+  Wide, Shown: Integer;
 
   // a length on the screen, as DWM tells it, in the window's own pixels: Windows scales a program that does not know
   // the monitor's DPI
@@ -8078,6 +8823,7 @@ begin
     Corner := W.TopLeft;
   // in a scaled window the buttons' sizes are the screen's, but their place is from the right of one as wide as Wide
   Room := Rect(0, Own(Commands.Top), Own(Commands.Left + Shown - Wide), Own(Commands.Bottom));
+  FMiddle := Room.Top + Room.Bottom;
   // the frame that is seen begins inside the window, and a maximized one's is off the screen
   if DwmGetWindowAttribute(Wnd, DWMWA_EXTENDED_FRAME_BOUNDS, @Frame, SizeOf(Frame)) = S_OK then
   begin
@@ -8085,13 +8831,15 @@ begin
     Room.Top := Max(Room.Top, Own(Frame.Top - Corner.Y));
   end;
   if IsZoomed(Wnd) then
-    Room.Top := Max(Room.Top, Screen.MonitorFromWindow(Wnd).WorkareaRect.Top - W.Top)
+  begin
+    Room.Top := Max(Room.Top, Screen.MonitorFromWindow(Wnd).WorkareaRect.Top - W.Top);
+    // DWM tells the same place as for one that is not: the signs are 1 px over the middle of what is seen of it
+    FMiddle := Room.Top + Room.Bottom - 2;
+  end
   else
   begin
     // the line round the window stays over the buttons
-    if DwmGetWindowAttribute(Wnd, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, @Border, SizeOf(Border)) <> S_OK then
-      Border := 1;
-    Inc(Room.Top, Own(Border));
+    Inc(Room.Top, Own(FrameLine(Wnd)));
   end;
   // a dialog's title bar is lower than its buttons
   Room.Bottom := Min(Room.Bottom, ClientPlace(Wnd, Frame).Top);
@@ -8160,7 +8908,13 @@ begin
   SetWindowOrgEx(DC, FArea.Left, FArea.Top, nil);
   SelectObject(DC, CaptionFontAt(FDpi));
   for I := 0 to ComponentCount - 1 do
-    if not IsRectEmpty(Buttons[I].FPlace) then Buttons[I].DrawContent(DC, Buttons[I].FPlace, clWhite, FDpi);
+  begin
+    R := Buttons[I].FPlace;
+    if IsRectEmpty(R) then Continue;
+    // in line with Windows' signs: the buttons are lower at their top, by the line round the window
+    R.Top := FMiddle - R.Bottom;
+    Buttons[I].DrawContent(DC, R, clWhite, FDpi);
+  end;
   SetWindowOrgEx(DC, 0, 0, nil);
   GdiFlush;                    // the pixels are there
   for I := 0 to ComponentCount - 1 do
@@ -8335,12 +9089,14 @@ end;
 procedure TColorPainter.ToolBar(DC: HDC; Bar: TToolBar; const R: TRect);
 var
   Outside: TColor;
+  Inset: Integer;
 begin
   if Bar.Parent is TCustomForm then
   begin
     Outside := TControlAccess(Bar.Parent).Color;
     Fill(DC, R, Outside);
-    RoundBox(DC, Rect(R.Left + BarInset, R.Top, R.Right - BarInset, R.Bottom), Bar.Color, Hot(Outside), Outside);
+    Inset := ScaledFor(Bar, BarInset);
+    RoundBox(DC, Rect(R.Left + Inset, R.Top, R.Right - Inset, R.Bottom), Bar.Color, Hot(Outside), Outside);
   end
   else
   begin
@@ -8355,14 +9111,18 @@ end;
 // at a button's sides, and the 1 px of the bar's colour that a pane's frame has
 function TColorPainter.ToolBarRoom(Bar: TToolBar; out Room: TRect): Boolean;
 var
-  Side: Integer;
+  Side, Over: Integer;
 begin
   Result := True;
-  Side := BarRoom - ButtonGap;
+  Side := ScaledFor(Bar, BarRoom - ButtonGap);
+  Over := ScaledFor(Bar, BarRoom);
   if Bar.Parent is TCustomForm then
-    Room := Rect(BarInset + Side + 1, BarRoom + 1, BarInset + Side + 1, BarRoom + 1)
+  begin
+    Inc(Side, ScaledFor(Bar, BarInset));
+    Room := Rect(Side + 1, Over + 1, Side + 1, Over + 1);
+  end
   else
-    Room := Rect(Side - 1, BarRoom - 1, Side - 1, BarRoom + Ord(HasLine(Bar)));
+    Room := Rect(Side - 1, Over - 1, Side - 1, Over + Ord(HasLine(Bar)));
 end;
 
 // how Control's texts are drawn: centred, their letters underlined only when Windows shows them
@@ -8459,6 +9219,7 @@ var
   State: TButtonState;
   Outside, Inside, Edge, Ink: TColor;
   Inner: TRect;
+  Line: Integer;
 begin
   State := stRest;
   if not Control.Enabled then State := stDisabled
@@ -8468,9 +9229,10 @@ begin
   ButtonColors(State, Control.Default, Outside, Inside, Edge, Ink);
   if FocusShown(Control) then
   begin
-    RoundBox(DC, R, ShadeOn(Outside).FocusInner, Inked(Outside, ShadeOn(Outside).Text), Outside);
+    Line := FocusSize(Control);
+    RoundBox(DC, R, ShadeOn(Outside).FocusInner, Inked(Outside, ShadeOn(Outside).Text), Outside, Line);
     Inner := R;
-    InflateRect(Inner, -2, -2);
+    InflateRect(Inner, -2 * Line, -2 * Line);
     RoundBox(DC, Inner, Inside, Edge, ShadeOn(Outside).FocusInner);
   end
   else
@@ -8631,24 +9393,31 @@ end;
 procedure TColorPainter.Frame(DC: HDC; Control: TWinControl; const R: TRect; Active: Boolean);
 var
   Edge, Outside: TColor;
-  I, Saved: Integer;
+  I, Saved, Line, Width: Integer;
   C: TRect;
 begin
   if Control.Parent <> nil then Outside := TControlAccess(Control.Parent).Color else Outside := Ground;
-  if Active then Edge := AccentOn(Outside) else Edge := FrameColor;
-  RoundBox(DC, R, GroundOf(Control), Edge, Outside);
+  Edge := FrameColor;
+  Line := 1;
+  if Active then
+  begin
+    Edge := AccentOn(Outside);
+    Line := FocusSize(Control);
+  end;
+  Width := FrameOf(Control);
+  RoundBox(DC, R, GroundOf(Control), Edge, Outside, Line);
   // the pixels inside the line go on with what the control beside them shows
   for I := 0 to Control.ControlCount - 1 do
     if Control.Controls[I].Visible then
     begin
       C := Control.Controls[I].BoundsRect;
-      if C.Left <= 0 then Dec(C.Left, FrameWidth);
-      if C.Top <= 0 then Dec(C.Top, FrameWidth);
-      if C.Right >= Control.ClientWidth then Inc(C.Right, FrameWidth);
-      if C.Bottom >= Control.ClientHeight then Inc(C.Bottom, FrameWidth);
-      OffsetRect(C, R.Left + FrameWidth, R.Top + FrameWidth);
+      if C.Left <= 0 then Dec(C.Left, Width);
+      if C.Top <= 0 then Dec(C.Top, Width);
+      if C.Right >= Control.ClientWidth then Inc(C.Right, Width);
+      if C.Bottom >= Control.ClientHeight then Inc(C.Bottom, Width);
+      OffsetRect(C, R.Left + Width, R.Top + Width);
       Saved := ClipTo(DC, C);
-      RoundBox(DC, R, GroundOf(Control.Controls[I]), Edge, Outside);
+      RoundBox(DC, R, GroundOf(Control.Controls[I]), Edge, Outside, Line);
       RestoreDC(DC, Saved);
     end;
 end;
@@ -9086,6 +9855,73 @@ begin
   if IsTaken(Index) then Result := BrushOf(SysColors[Index]) else Result := WindowsSysBrush(Index);
 end;
 
+// Dots with squares of Size px: the one in the corner is white, so a line of them begins with a dot
+procedure NeedDots(Size: Integer);
+var
+  DC: HDC;
+  Bits: PPixels;
+begin
+  if Size = DotSize then Exit;
+  if Dots <> 0 then DeleteObject(Dots);
+  DC := PixelDC(2 * Size, 2 * Size, Bits);
+  Fill(DC, Rect(0, 0, 2 * Size, 2 * Size), clWhite);
+  Fill(DC, Rect(Size, 0, 2 * Size, Size), clBlack);
+  Fill(DC, Rect(0, Size, Size, 2 * Size), clBlack);
+  Dots := CreatePatternBrush(GetCurrentObject(DC, OBJ_BITMAP));
+  FreeWithBitmap(DC);
+  DotSize := Size;
+end;
+
+// DrawFocusRect, whose dots are single pixels at every DPI, with dots as large as the DPI has them. As with Windows'
+// the pixels are inverted, so that the same line drawn again takes it away. A bitmap's DC does not tell its control:
+// that is the one with the focus
+function ThemeFocusRect(DC: HDC; const R: TRect): BOOL; stdcall;
+
+  // one side, whose squares begin at its own corner: they are whole at each
+  procedure Side(X, Y, W, H: Integer);
+  var
+    Corner: TPoint;
+  begin
+    Corner := Point(X, Y);
+    LPtoDP(DC, Corner, 1);
+    SetBrushOrgEx(DC, Corner.X, Corner.Y, nil);
+    SelectObject(DC, Dots);    // takes the new origin
+    PatBlt(DC, X, Y, W, H, PATINVERT);
+  end;
+
+var
+  Wnd: HWND;
+  Control: TWinControl;
+  Size, W, H: Integer;
+  Origin: TPoint;
+  Old: HBRUSH;
+begin
+  Wnd := WindowFromDC(DC);
+  if Wnd = 0 then Wnd := GetFocus;
+  Control := FindControl(Wnd);
+  Size := 1;
+  if (Painter <> nil) and Painter.OwnControls then
+    if Control <> nil then Size := ScaledFor(Control, 1) else Size := ThemeUi_AtDpi(1, ThemeUi_DpiOf(Wnd));
+  W := R.Right - R.Left;
+  H := R.Bottom - R.Top;
+  if (Size <= 1) or (W <= 3 * Size) or (H <= 3 * Size) then
+  begin
+    Result := WindowsFocusRect(DC, R);
+    Exit;
+  end;
+  NeedDots(Size);
+  GetBrushOrgEx(DC, Origin);
+  Old := SelectObject(DC, Dots);
+  Side(R.Left, R.Top, W, Size);
+  Side(R.Left, R.Bottom - Size, W, Size);
+  // the left and the right one between those, after a gap
+  Side(R.Left, R.Top + 2 * Size, Size, H - 3 * Size);
+  Side(R.Right - Size, R.Top + 2 * Size, Size, H - 3 * Size);
+  SelectObject(DC, Old);
+  SetBrushOrgEx(DC, Origin.X, Origin.Y, nil);
+  Result := True;
+end;
+
 type
   PPlace = ^Pointer;           // of an imported function's address
 
@@ -9277,9 +10113,15 @@ end;
 
 { The task dialogs: what Windows draws in them, by its calls of uxtheme.dll. All its other controls make these too }
 
+// A tool bar's too, at the DPI of its form as in ControlMetric: the arrow of its drop-down buttons has other sizes. Not
+// that of a control on it, which can open its own while the bar is at work
 function TaskThemeData(Wnd: HWND; Classes: LPCWSTR): HTHEME; stdcall;
 begin
-  if InTask then Result := OpenData(Wnd, Classes, 0, True) else Result := WindowsThemeData(Wnd, Classes);
+  if InTask then Result := OpenData(Wnd, Classes, 0, True)
+  else if (BarAtWork <> nil) and (FindControl(Wnd) = BarAtWork) and Assigned(WindowsThemeDataForDpi) and
+    (LaidOutFor(BarAtWork) <> ThemeUi_DpiOf(Wnd)) then
+    Result := WindowsThemeDataForDpi(Wnd, Classes, LaidOutFor(BarAtWork))
+  else Result := ControlsThemeData(Wnd, Classes);
 end;
 
 // that of the dialog itself, which has no window yet as it calls this first
@@ -9384,12 +10226,15 @@ begin
   LightNow := Light;
 end;
 
-// what a theme with colours needs of the whole program, once: its calls for Windows' colours come here from then on
+// what a theme with colours needs of the whole program, once: its calls for Windows' colours come here from then on,
+// and those for the line of the focus, which Windows' controls make too
 procedure BeginColors;
 begin
   if Assigned(WindowsSysColor) then Exit;
   @WindowsSysColor := Redirect(HInstance, 'GetSysColor', @ThemeSysColor);
   @WindowsSysBrush := Redirect(HInstance, 'GetSysColorBrush', @ThemeSysBrush);
+  @WindowsFocusRect := Redirect(HInstance, 'DrawFocusRect', @ThemeFocusRect);
+  Redirect(GetModuleHandle(comctl32), 'DrawFocusRect', @ThemeFocusRect);
 end;
 
 // what a theme with colours needs, once: the VCL's calls that draw by Windows' styles come here from then on
@@ -9558,6 +10403,16 @@ begin
     Result := WindowsMessageBoxA(Wnd, Text, Caption, Flags);
 end;
 
+// What Windows' controls need in every theme, once: see ControlMetric and TaskThemeData
+procedure BeginControls;
+begin
+  if Assigned(ControlsThemeData) then Exit;
+  if Assigned(MetricsForDpi) then Redirect(GetModuleHandle(comctl32), 'GetSystemMetricsForDpi', @ControlMetric);
+  LoadLibrary(StyleLib);       // comctl32.dll loads it as it needs it first
+  @WindowsThemeDataForDpi := RedirectControls('OpenThemeDataForDpi', @TaskThemeDataForDpi);
+  @ControlsThemeData := RedirectControls('OpenThemeData', @TaskThemeData);
+end;
+
 // What a task dialog with the theme's colours needs, once. The texts' colours come last: without the panels' they could
 // not be read
 procedure BeginTasks;
@@ -9565,11 +10420,10 @@ begin
   if TasksBegun or not Assigned(WindowsThemeData) or not Assigned(WindowsDrawPart) then Exit;
   TasksBegun := True;
   @WindowsDrawTextEx := RedirectControls('DrawThemeTextEx', @TaskDrawTextEx);
-  @WindowsThemeDataForDpi := RedirectControls('OpenThemeDataForDpi', @TaskThemeDataForDpi);
   @WindowsDrawPartEx := RedirectControls('DrawThemeBackgroundEx', @TaskDrawPartEx);
   @WindowsDrawText := RedirectControls('DrawThemeText', @TaskDrawText);
   if Assigned(WindowsDrawTextEx) and Assigned(WindowsThemeDataForDpi) and Assigned(WindowsDrawPartEx) and
-    Assigned(WindowsDrawText) and (RedirectControls('OpenThemeData', @TaskThemeData) <> nil) and
+    Assigned(WindowsDrawText) and Assigned(ControlsThemeData) and
     (RedirectControls('DrawThemeBackground', @TaskDrawPart) <> nil) then
     @WindowsThemeColor := RedirectControls('GetThemeColor', @TaskThemeColor);
   if not Assigned(WindowsThemeColor) then Exit;
@@ -9635,6 +10489,7 @@ begin
   if not Assigned(WindowsProcAddress) then
     @WindowsProcAddress := Redirect(HInstance, 'GetProcAddress', @ThemeProcAddress, kernel32);
   {$ENDIF}
+  BeginControls;
   if I < 0 then Painter := TThemePainter.Create(SystemName)
   else
   begin
@@ -10026,6 +10881,7 @@ begin
     if Buffers[I].DC <> 0 then FreeWithBitmap(Buffers[I].DC);
   for I := 0 to High(Corners) do FreeWithBitmap(Corners[I].DC);
   if ArrowDC <> 0 then FreeWithBitmap(ArrowDC);
+  if Dots <> 0 then DeleteObject(Dots);
   MenuFonts[False].Free;
   MenuFonts[True].Free;
 end;
@@ -10039,8 +10895,14 @@ initialization
   LateMessage := RegisterWindowMessage('ThemeUi.Late');
   @ScreenPoint := GetProcAddress(GetModuleHandle(user32), 'LogicalToPhysicalPointForPerMonitorDPI');
   WindowsBuild := BuildOfWindows;
+  {$IF CompilerVersion >= 33}
+  TMessageManager.DefaultManager.SubscribeToMessage(TChangeScaleMessage, TLoadScaler.Take);
+  {$IFEND}
 
 finalization
+  {$IF CompilerVersion >= 33}
+  TMessageManager.DefaultManager.Unsubscribe(TChangeScaleMessage, TLoadScaler.Take);
+  {$IFEND}
   FreeAll;
 
 end.

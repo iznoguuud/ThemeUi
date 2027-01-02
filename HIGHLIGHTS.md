@@ -33,9 +33,13 @@ What [ThemeUi](README.md) has, in short.
 - `clWindow`, `clBtnFace` and the like are dark for the whole program: your code needs no change
 - Icons made for a light ground are turned so that they can be seen
 
+## At every DPI
+- [Follows the DPI of each monitor](README.md#at-every-dpi): menus, title row, dialog captions, tool bars, check boxes, focus frames and the signs of fields
+- A window can go from one monitor to another while it is open
+- Enlarged icons in RAD Studio, and a `BorderWidth` that grows with the DPI
+
 ## Quality
-- [Fast and flicker free](README.md#fast-and-flicker-free): drawn in one piece, and only what has changed
+- [Fast and flicker free](README.md#fast-and-flicker-free): drawn in one piece, and only what has changed and is seen
 - No white flash when a dark window opens
-- Menus and the title row follow the DPI of each monitor
 - Single controls can be [left out, or adapt themselves](README.md#a-control-that-is-left-out-or-adapts-itself)
 - Open source, under the [MIT License](LICENSE.txt)
